@@ -53,6 +53,21 @@ void setupWebServer() {
         }
     });
     
+    // Route: Get system health (IMU, RC, Armed status)
+    server.on("/health", HTTP_GET, [](AsyncWebServerRequest *request){
+        SystemHealth health;
+        if (requestSystemHealth(health)) {
+            String json = "{";
+            json += "\"armed\":" + String(health.armed ? "true" : "false") + ",";
+            json += "\"ahrs\":" + String(health.ahrs_ok ? "true" : "false") + ",";
+            json += "\"rc\":" + String(health.rc_ok ? "true" : "false");
+            json += "}";
+            request->send(200, "application/json", json);
+        } else {
+            request->send(500, "application/json", "{\"error\":\"I2C Error\"}");
+        }
+    });
+    
     // Route: Update PID values
     server.on("/pid", HTTP_POST, [](AsyncWebServerRequest *request){
         handlePIDUpdate(request);
@@ -196,6 +211,44 @@ String getHTMLPage() {
             color: white;
             border: 3px solid #2e7d32;
         }
+        .health-indicators {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+            justify-content: center;
+        }
+        .health-item {
+            padding: 10px 15px;
+            border-radius: 5px;
+            font-weight: bold;
+            font-size: 14px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .health-item.ok {
+            background-color: #d4edda;
+            color: #155724;
+            border: 2px solid #28a745;
+        }
+        .health-item.error {
+            background-color: #f8d7da;
+            color: #721c24;
+            border: 2px solid #dc3545;
+        }
+        .health-item .indicator {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+        }
+        .health-item.ok .indicator {
+            background-color: #28a745;
+            box-shadow: 0 0 8px #28a745;
+        }
+        .health-item.error .indicator {
+            background-color: #dc3545;
+            box-shadow: 0 0 8px #dc3545;
+        }
         .status {
             margin-top: 20px;
             padding: 15px;
@@ -220,6 +273,13 @@ String getHTMLPage() {
     <h1>🚁 PID Tuning</h1>
     <div class="container">
         <div id="armedStatus" class="armed-status disarmed">🛑 DISARMED</div>
+        
+        <div class="health-indicators">
+            <div id="ahrsHealth" class="health-item ok">
+                <span class="indicator"></span>
+                <span>IMU: OK</span>
+            </div>
+        </div>
         
         <div class="param-group">
             <h3>Pitch & Roll PID</h3>
@@ -280,15 +340,16 @@ String getHTMLPage() {
         // Load current PID values on page load
         window.onload = function() {
             loadPID();
-            updateStatus();
-            // Update status every 2 seconds
-            setInterval(updateStatus, 2000);
+            updateHealth();
+            // Update health status every 1 second for real-time monitoring
+            setInterval(updateHealth, 1000);
         };
         
-        function updateStatus() {
-            fetch('/status')
+        function updateHealth() {
+            fetch('/health')
                 .then(response => response.json())
                 .then(data => {
+                    // Update armed status
                     const statusDiv = document.getElementById('armedStatus');
                     const applyBtn = document.querySelector('.btn-apply');
                     const saveBtn = document.querySelector('.btn-save');
@@ -304,9 +365,19 @@ String getHTMLPage() {
                         applyBtn.disabled = false;
                         saveBtn.disabled = false;
                     }
+                    
+                    // Update AHRS/IMU status
+                    const ahrsDiv = document.getElementById('ahrsHealth');
+                    if (data.ahrs) {
+                        ahrsDiv.className = 'health-item ok';
+                        ahrsDiv.innerHTML = '<span class="indicator"></span><span>IMU: Connected</span>';
+                    } else {
+                        ahrsDiv.className = 'health-item error';
+                        ahrsDiv.innerHTML = '<span class="indicator"></span><span>IMU: Disconnected</span>';
+                    }
                 })
                 .catch(error => {
-                    console.error('Status check error:', error);
+                    console.error('Health check error:', error);
                 });
         }
         

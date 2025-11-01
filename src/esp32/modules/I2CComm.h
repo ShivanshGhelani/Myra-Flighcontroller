@@ -25,4 +25,7 @@ bool savePIDToTeensy();
 // Request armed/disarmed status from Teensy
 bool requestArmedStatus(bool& isArmed);
 
+// Request system health status (AHRS, RC, Armed)
+bool requestSystemHealth(SystemHealth& health);
+
 #endif // I2C_COMM_H

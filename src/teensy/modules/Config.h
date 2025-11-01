@@ -24,8 +24,17 @@
 #define CMD_SET_PID     0x02    // Set new PID values
 #define CMD_SAVE_PID    0x03    // Save PID to SD card
 #define CMD_GET_STATUS  0x04    // Request armed/disarmed status
+#define CMD_GET_HEALTH  0x05    // Request system health (IMU, RC status)
 #define CMD_ACK         0xAA    // Acknowledgment byte
 #define CMD_NACK        0x55    // Not acknowledged (armed/busy)
+
+// System Health Structure
+struct SystemHealth {
+    bool ahrs_ok;      // AHRS/IMU communication OK
+    bool rc_ok;        // RC receiver signal OK
+    bool armed;        // Flight controller armed
+    uint8_t reserved;  // Reserved for future use
+};
 
 // ============================================================================
 // SD CARD CONFIGURATION

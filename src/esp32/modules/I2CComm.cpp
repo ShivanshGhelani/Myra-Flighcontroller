@@ -140,3 +140,33 @@ bool requestArmedStatus(bool& isArmed) {
     isArmed = (Wire.read() == 1);
     return true;
 }
+
+bool requestSystemHealth(SystemHealth& health) {
+    // Send GET_HEALTH command
+    Wire.beginTransmission(TEENSY_I2C_ADDR);
+    Wire.write(CMD_GET_HEALTH);
+    uint8_t error = Wire.endTransmission();
+    
+    if (error != 0) {
+        DEBUG_SERIAL.print("[I2C] Error requesting health: ");
+        DEBUG_SERIAL.println(error);
+        return false;
+    }
+    
+    delay(5); // Give Teensy time to prepare response
+    
+    // Request 4 bytes (SystemHealth structure)
+    uint8_t bytesReceived = Wire.requestFrom(TEENSY_I2C_ADDR, (uint8_t)4);
+    
+    if (bytesReceived != 4) {
+        DEBUG_SERIAL.println("[I2C] No health data received");
+        return false;
+    }
+    
+    health.ahrs_ok = Wire.read();
+    health.rc_ok = Wire.read();
+    health.armed = Wire.read();
+    health.reserved = Wire.read();
+    
+    return true;
+}

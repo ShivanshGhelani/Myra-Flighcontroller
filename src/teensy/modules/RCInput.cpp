@@ -120,8 +120,23 @@ bool isRTH() {
 }
 
 bool isRCValid() {
-    // Check if critical RC channels are valid
-    return rc_valid[0] && rc_valid[1] && rc_valid[2] && rc_valid[3] && rc_valid[4];
+    // Simple check: if critical RC channels received signal recently (within 500ms)
+    uint32_t now = micros();
+    const uint32_t RC_TIMEOUT_US = 500000;  // 500ms timeout
+    
+    // Check channels 1-5 (Roll, Pitch, Throttle, Yaw, Arm)
+    int valid_count = 0;
+    
+    for (int i = 0; i < 5; i++) {
+        if ((now - rc_last_update[i]) <= RC_TIMEOUT_US) {
+            valid_count++;
+        } else {
+            rc_valid[i] = false;
+        }
+    }
+    
+    // Require at least 4 out of 5 critical channels valid
+    return (valid_count >= 4);
 }
 
 // RC Interrupt Service Routines (one per channel)

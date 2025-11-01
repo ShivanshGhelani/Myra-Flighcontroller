@@ -4,7 +4,8 @@
  */
 
 #include "I2C2Slave.h"
-#include "RCInput.h"  // For isArmed() function
+#include "RCInput.h"  // For isArmed() and isRCValid()
+#include "I2CComm.h"  // For ahrs_updated
 
 PIDConfig currentPIDConfig;
 volatile uint8_t i2c2_command = 0;
@@ -41,6 +42,14 @@ void onI2C2Request() {
         // Send armed status (1 byte: 0=disarmed, 1=armed)
         uint8_t armed = isArmed() ? 1 : 0;
         Wire1.write(armed);
+    } else if (i2c2_command == CMD_GET_HEALTH) {
+        // Send system health (4 bytes: ahrs_ok, rc_ok, armed, reserved)
+        SystemHealth health;
+        health.ahrs_ok = ahrs_updated;  // Check if AHRS data is being received
+        health.rc_ok = isRCValid();     // Check if RC signal is valid
+        health.armed = isArmed();       // Check armed status
+        health.reserved = 0;
+        Wire1.write((uint8_t*)&health, sizeof(SystemHealth));
     } else {
         // Send ACK for other commands
         Wire1.write(CMD_ACK);
@@ -62,6 +71,11 @@ void onI2C2Receive(int numBytes) {
             
         case CMD_GET_STATUS:
             // ESP32 wants armed/disarmed status
+            // Response will be sent in onI2C2Request()
+            break;
+            
+        case CMD_GET_HEALTH:
+            // ESP32 wants system health (AHRS, RC, Armed)
             // Response will be sent in onI2C2Request()
             break;
             
