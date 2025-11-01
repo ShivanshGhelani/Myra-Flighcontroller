@@ -1,7 +1,33 @@
+# IDE
 .idea
 cmake-build-debug
 
+# Python
 __pycache__/
 build/
 dist/
 imufusion.egg-info/
+
+# PlatformIO
+.pio/build/
+.pio/libdeps/
+
+# VS Code
+.vscode/*
+!.vscode/extensions.json
+
+# Compiled
+*.hex
+*.elf
+*.bin
+*.o
+*.a
+
+# Temporary
+*.tmp
+*.bak
+*~
+
+# OS
+.DS_Store
+Thumbs.db
