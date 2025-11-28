@@ -43,6 +43,19 @@ struct SystemHealth {
 #define PID_CONFIG_FILE "/pid_config.bin"  // Binary file for PID storage
 
 // ============================================================================
+// GPS CONFIGURATION (M9N Module)
+// ============================================================================
+// GPS connected via Serial1 (UART) - Pins 0 (RX) and 1 (TX)
+// I2C also available on Pins 24 (SDA) and 25 (SCL) if needed
+#define GPS_SERIAL      Serial1     // Hardware UART for GPS
+#define GPS_BAUD        9600        // M9N default baud rate (can be configured to 38400)
+#define GPS_RX_PIN      0           // Teensy RX1 (connect to GPS TX)
+#define GPS_TX_PIN      1           // Teensy TX1 (connect to GPS RX)
+#define GPS_I2C_SDA     24          // Alternative I2C connection (not used)
+#define GPS_I2C_SCL     25          // Alternative I2C connection (not used)
+#define GPS_UPDATE_HZ   10          // GPS update rate (10Hz for M9N)
+
+// ============================================================================
 // RC INPUT PINS (FlySky FSi6X - PWM signals)
 // ============================================================================
 #define RC_CH1_PIN  2   // Roll (Right Gimbal Left/Right)
@@ -53,16 +66,24 @@ struct SystemHealth {
 #define RC_CH6_PIN  7   // Aux Switch B
 #define RC_CH7_PIN  8   // Flight Mode (Switch C - 3 position)
 #define RC_CH8_PIN  9   // Return To Home (Switch D)
-#define RC_CH9_PIN  22  // VRA (Servo A)
-#define RC_CH10_PIN 23  // VRB (Servo B)
+#define RC_CH9_PIN  10  // VRA (Servo A)
+#define RC_CH10_PIN 11  // VRB (Servo B)
 
 // ============================================================================
 // MOTOR OUTPUT PINS (PWM capable)
 // ============================================================================
-#define MOTOR_FL_PIN 37  // Front Left
-#define MOTOR_FR_PIN 28  // Front Right
-#define MOTOR_RR_PIN 36  // Rear Right
+// Motor Hardware: Emax 2213 935KV brushless motors
+// ESC Hardware: Opto DShot ESCs (currently running PWM mode at 250Hz)
+// Motor Mount: ~10° inward tilt angle for improved stability
+// Note: DShot protocol not yet implemented - using standard PWM
+#define MOTOR_FL_PIN 28  // Front Left (FlexPWM2 Module 2)
 #define MOTOR_RL_PIN 29  // Rear Left
+#define MOTOR_RR_PIN 36  // Rear Right
+#define MOTOR_FR_PIN 37  // Front Right
+
+// Motor Specifications
+#define MOTOR_KV     935    // Motor KV rating (RPM per volt)
+#define MOTOR_TILT   10     // Motor tilt angle (degrees, inward)
 
 // ============================================================================
 // RC PWM CONSTANTS
@@ -91,16 +112,16 @@ struct SystemHealth {
 // ============================================================================
 // PID CONTROLLER GAINS - ROLL
 // ============================================================================
-#define ROLL_KP      1.5f   // Proportional gain
-#define ROLL_KI      0.05f  // Integral gain
-#define ROLL_KD      0.8f   // Derivative gain
+#define ROLL_KP      1.2f   // Proportional gain (reduced from 1.5)
+#define ROLL_KI      0.00f  // Integral gain (start at zero)
+#define ROLL_KD      0.5f   // Derivative gain (reduced from 0.8)
 
 // ============================================================================
 // PID CONTROLLER GAINS - PITCH
 // ============================================================================
-#define PITCH_KP     1.5f   // Proportional gain
-#define PITCH_KI     0.05f  // Integral gain
-#define PITCH_KD     0.8f   // Derivative gain
+#define PITCH_KP     1.2f   // Proportional gain (reduced from 1.5)
+#define PITCH_KI     0.00f  // Integral gain (start at zero)
+#define PITCH_KD     0.5f   // Derivative gain (reduced from 0.8)
 
 // ============================================================================
 // PID CONTROLLER GAINS - YAW
@@ -112,10 +133,10 @@ struct SystemHealth {
 // ============================================================================
 // PID LIMITS
 // ============================================================================
-#define PID_ROLL_MAX    400.0f  // Maximum roll correction
-#define PID_PITCH_MAX   400.0f  // Maximum pitch correction
-#define PID_YAW_MAX     200.0f  // Maximum yaw correction
-#define PID_INTEGRAL_MAX 100.0f // Maximum integral windup
+#define PID_ROLL_MAX    150.0f  // Maximum roll correction (μs) - prevents motor saturation
+#define PID_PITCH_MAX   150.0f  // Maximum pitch correction (μs) - prevents motor saturation
+#define PID_YAW_MAX     100.0f  // Maximum yaw correction (μs)
+#define PID_INTEGRAL_MAX 50.0f  // Maximum integral windup
 
 // ============================================================================
 // CONTROL LOOP TIMING

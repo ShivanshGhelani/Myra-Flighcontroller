@@ -1,246 +1,168 @@
-# PID Tuning Quick Reference
+# PID Tuning System - Quick Start Guide
 
-## 🎯 Quick Start PID Tuning Guide
-
-### Current Gains (Starting Point)
-```cpp
-// ROLL & PITCH
-Kp = 1.5    Ki = 0.05    Kd = 0.8
-
-// YAW
-Kp = 2.0    Ki = 0.1     Kd = 0.5
-```
-
-## 🔧 Tuning Process (5 Minutes)
-
-### Step 1: Test Proportional (Kp)
-**What it does**: Immediate response to error
-
-**Test**: Tilt drone manually, watch it try to level
-
-**Signs**:
-- ✅ **Good**: Returns to level smoothly
-- ⚠️ **Too Low**: Slow response, feels sluggish
-- ❌ **Too High**: Fast oscillations (vibrations)
-
-**Action**: 
-- If oscillates → **Reduce Kp by 0.3** (try 1.2)
-- If sluggish → **Increase Kp by 0.3** (try 1.8)
-
-### Step 2: Add Derivative (Kd)
-**What it does**: Dampens oscillations, predicts future error
-
-**Test**: Quick tilt and release
-
-**Signs**:
-- ✅ **Good**: Smooth return, no overshoot
-- ⚠️ **Too Low**: Overshoots center, bounces
-- ❌ **Too High**: Feels "locked", doesn't move smoothly
-
-**Action**:
-- If overshoots → **Increase Kd by 0.2** (try 1.0)
-- If locked → **Reduce Kd by 0.2** (try 0.6)
-
-### Step 3: Fine-tune Integral (Ki)
-**What it does**: Eliminates steady-state error (drift)
-
-**Test**: Hover and watch if drone drifts slowly
-
-**Signs**:
-- ✅ **Good**: Holds position with no drift
-- ⚠️ **Too Low**: Slowly drifts off angle
-- ❌ **Too High**: Slow wobble (2-5 second period)
-
-**Action**:
-- If drifts → **Increase Ki by 0.02** (try 0.07)
-- If slow wobble → **Reduce Ki by 0.02** (try 0.03)
-
-## 🚁 Symptoms & Solutions
-
-| Problem | Likely Cause | Solution |
-|---------|--------------|----------|
-| High-frequency buzz/vibration | Kp too high | Reduce Kp by 20% |
-| Slow wobble (1-5 sec) | Ki too high | Reduce Ki by 50% |
-| Feels "locked up", won't move | Kd too high | Reduce Kd by 30% |
-| Sluggish, slow to respond | Kp too low | Increase Kp by 20% |
-| Overshoots and bounces back | Kd too low | Increase Kd by 25% |
-| Drifts slowly over time | Ki too low | Increase Ki by 50% |
-| Flips on takeoff | Wrong motor direction | Check motor rotation |
-
-## 📊 Example Tuning Session
-
-**Start**: Kp=1.5, Ki=0.05, Kd=0.8
-
-### Iteration 1: Test
-- Observation: Fast oscillation on roll axis
-- Diagnosis: Kp too high
-- Change: Reduce Kp from 1.5 → 1.2
-- Result: Still oscillates slightly
-
-### Iteration 2: Test
-- Observation: Slight overshoot when releasing
-- Diagnosis: Need more damping
-- Change: Increase Kd from 0.8 → 1.0
-- Result: Smooth! But slight drift
-
-### Iteration 3: Test
-- Observation: Slowly drifts left over 10 seconds
-- Diagnosis: Ki too low
-- Change: Increase Ki from 0.05 → 0.08
-- Result: Perfect! No drift
-
-**Final**: Kp=1.2, Ki=0.08, Kd=1.0 ✅
-
-## 🎮 Tuning Different Axes
-
-### Roll & Pitch (Tune Together)
-- Use same gains (symmetric drone)
-- Most important for stable flight
-- Typical range: Kp 1.0-2.0, Ki 0.02-0.1, Kd 0.5-1.5
-
-### Yaw (Tune Separately)
-- Slower response than roll/pitch
-- Can tolerate higher Kp
-- Typical range: Kp 1.5-3.0, Ki 0.05-0.2, Kd 0.3-0.8
-
-## ⚙️ Advanced: PID Limits
-
-### Output Limits (Saturation)
-```cpp
-PID_ROLL_MAX    400   // Max correction (PWM units)
-PID_PITCH_MAX   400
-PID_YAW_MAX     200   // Yaw less aggressive
-```
-
-**When to change**:
-- Motors reaching max/min → Reduce limits
-- Not enough correction → Increase limits
-
-### Integral Limits (Anti-Windup)
-```cpp
-PID_INTEGRAL_MAX 100   // Prevents integral runaway
-```
-
-**Signs of windup**:
-- Drone "remembers" past tilt too long
-- Overshoots heavily after strong input
-
-## 🔬 Testing Methods
-
-### Method 1: Bench Test (Props OFF)
-1. Tilt drone by hand
-2. Watch motor responses on serial monitor
-3. All motors should change to counteract tilt
-4. Safe, but less realistic
-
-### Method 2: Tethered Test (Props ON)
-1. Secure drone with ropes/bungees
-2. Can lift off slightly
-3. Feel real motor forces
-4. Still safe from flyaways
-
-### Method 3: Ground Effect Test
-1. Very low hover (1-2 inches)
-2. Easy to catch if unstable
-3. Full dynamics active
-4. Recommended for final tuning
-
-### Method 4: Free Flight
-1. Only after stable tethered tests!
-2. Start with gentle inputs
-3. Have kill switch ready
-4. Wide open space
-
-## 📝 Tuning Log Template
+## System Architecture
 
 ```
-Date: _________  Flight #: ____
-
-Current Gains:
-  Roll:  Kp=___  Ki=___  Kd=___
-  Pitch: Kp=___  Ki=___  Kd=___
-  Yaw:   Kp=___  Ki=___  Kd=___
-
-Test Conditions:
-  Wind: ______
-  Battery: ____ V
-  Weight: ____ g
-
-Observations:
-  Roll:  ____________________________
-  Pitch: ____________________________
-  Yaw:   ____________________________
-
-Changes Made:
-  ____________________________________
-  ____________________________________
-
-Result: ☐ Better  ☐ Worse  ☐ Same
-
-Next Test:
-  ____________________________________
+┌─────────────────┐         ┌──────────────────┐         ┌──────────────────┐
+│   ESP32-S3      │  I2C2   │   Teensy 4.1     │  I2C    │   Nano 33 BLE    │
+│  Web Server     │◄───────►│  Flight Control  │◄───────►│   AHRS Sensor    │
+│  192.168.4.1    │         │  + SD Card       │         │   100Hz Output   │
+└─────────────────┘         └──────────────────┘         └──────────────────┘
+      WiFi AP                    │                              
+         │                       │ RC Input (10ch)
+    [Your Phone/                 │ Motor Output (4x ESC)
+     Laptop]                     │ PID Control @ 100Hz
 ```
 
-## 🚨 Safety Reminders
+## Hardware Connections
 
-1. **REMOVE PROPS** for initial tests
-2. **TEST OUTDOORS** - crashes happen
-3. **LOWER THROTTLE** if oscillating
-4. **HAVE KILL SWITCH** - arm switch or power
-5. **ONE CHANGE AT A TIME** - systematic approach
-6. **SAVE WORKING GAINS** - document them!
+### ESP32-S3 ↔ Teensy 4.1 (I2C2)
+- **ESP32 GPIO 8 (SDA)** → **Teensy GPIO 17 (SDA2)**
+- **ESP32 GPIO 9 (SCL)** → **Teensy GPIO 16 (SCL1)**
+- **4.7kΩ pullup resistors** to 3.3V on both SDA and SCL
+- **Common GND**
 
-## 🎯 Target Feel
+### Teensy 4.1 SD Card
+- Use **built-in SD card slot**
+- Stores PID configuration persistently
+- Auto-loads on boot
 
-**Perfect Tune Feels Like**:
-- Responds quickly but smoothly to stick
-- Returns to level without overshoot
-- Holds angle without drift
-- No vibration or oscillation
-- Slight resistance to external forces
-- "Locked in" feeling when hovering
+## How to Use
 
-## 📞 Quick Help
+### 1. Upload Firmware
 
-**Drone won't arm?**
-- Check RC Valid = YES
-- Check AHRS updating
-- Throttle at minimum?
-
-**Motors spin differently?**
-- Normal! PID is correcting
-- Check if drone is level
-- View motor outputs on monitor
-
-**Can't stop oscillations?**
-- Reduce ALL gains by 50%
-- Start tuning from scratch
-- Check for mechanical issues (loose props, damaged arms)
-
-## 🔢 Math Behind PID
-
-```cpp
-error = setpoint - measured
-P = Kp * error
-I = Ki * Σ(error * dt)
-D = Kd * (error - prev_error) / dt
-output = P + I + D
+**Teensy 4.1:**
+```bash
+pio run -e teensy41 -t upload
 ```
 
-**In English**:
-- **P**: How far am I from target? Push harder!
-- **I**: Have I been wrong for a while? Extra push!
-- **D**: Am I approaching too fast? Slow down!
+**ESP32-S3:**
+```bash
+pio run -e esp32s3 -t upload
+```
 
-## 🎓 Learning Resources
+### 2. Connect to Web Interface
 
-- **PID Tuning**: Google "Ziegler-Nichols method"
-- **Quadcopter Dynamics**: Look up "quadcopter control theory"
-- **Real Examples**: Watch FPV drone PID tuning videos
-- **Community**: Join RC drone forums (RCGroups, etc.)
+1. **Power on** both Teensy and ESP32
+2. **Wait 5 seconds** for boot
+3. **Connect to WiFi:**
+   - SSID: `FlightController`
+   - Password: `12345678`
+4. **Open browser** and navigate to: `http://192.168.4.1`
+
+### 3. Tune PID Parameters
+
+The web interface shows:
+
+**Pitch & Roll PID** (one line with 3 boxes):
+- **Kp** (Proportional gain) - Default: 1.50
+- **Ki** (Integral gain) - Default: 0.05
+- **Kd** (Derivative gain) - Default: 0.80
+
+**Yaw PID** (one line with 3 boxes):
+- **Kp** (Proportional gain) - Default: 2.00
+- **Ki** (Integral gain) - Default: 0.10
+- **Kd** (Derivative gain) - Default: 0.50
+
+**Control Loop Timing** (one box):
+- **dt** (seconds) - Default: 0.01 (100Hz)
+
+### 4. Button Functions
+
+- **Apply** - Sends values to Teensy, updates PID controllers immediately
+- **Save to SD** - Saves current values to SD card (persistent across reboots)
+- **Reload** - Refreshes values from Teensy (shows currently active values)
+
+## Features
+
+✅ **Real-time PID tuning** - No need to recompile/upload code
+✅ **Persistent storage** - SD card saves configuration
+✅ **Auto-load on boot** - Teensy loads saved values at startup
+✅ **WiFi interface** - Easy access from phone/laptop
+✅ **Clean UI** - Simple, clear value boxes
+✅ **Modular code** - ESP32 and Teensy both use DRY architecture
+
+## File Structure
+
+```
+src/
+├── esp32/                    # ESP32-S3 Web Server
+│   ├── main.cpp
+│   └── modules/
+│       ├── Config.h          # ESP32 configuration
+│       ├── I2CComm.h/cpp     # I2C master communication
+│       └── WebServer.h/cpp   # Web interface
+│
+└── teensy/                   # Teensy 4.1 Flight Controller
+    ├── main.cpp
+    └── modules/
+        ├── Config.h          # Teensy configuration
+        ├── I2CComm.h/cpp     # AHRS from Nano (I2C)
+        ├── I2C2Slave.h/cpp   # PID tuning from ESP32 (I2C2)
+        ├── SDStorage.h/cpp   # SD card read/write
+        ├── RCInput.h/cpp     # 10-channel RC input
+        ├── PIDController.h/cpp    # Stabilization
+        ├── MotorControl.h/cpp     # ESC control
+        └── FlightController.h/cpp # Main control loop
+```
+
+## Troubleshooting
+
+**Web interface not accessible:**
+- Check ESP32 serial output for IP address
+- Verify WiFi connection (SSID: FlightController)
+- Confirm ESP32 is powered and running
+
+**PID values not updating:**
+- Check I2C2 connections (GPIO 8/9 ESP32 ↔ GPIO 17/16 Teensy)
+- Verify pullup resistors (4.7kΩ to 3.3V)
+- Check Teensy serial output for I2C2 messages
+
+**SD card not working:**
+- Insert SD card into Teensy 4.1 built-in slot
+- Format as FAT32 if needed
+- Check Teensy serial output for SD card status
+
+**Values not persisting after reboot:**
+- Click "Save to SD" button after changing values
+- Verify SD card is working (check serial output)
+- Ensure `pid_config.bin` file exists on SD card
+
+## Default PID Values
+
+These are loaded if no SD card configuration exists:
+
+| Parameter | Roll/Pitch | Yaw |
+|-----------|------------|-----|
+| Kp        | 1.50       | 2.00 |
+| Ki        | 0.05       | 0.10 |
+| Kd        | 0.80       | 0.50 |
+| dt        | 0.01 (100Hz) |     |
+
+## Safety Notes
+
+⚠️ **Always test with propellers OFF first!**
+⚠️ **Start with conservative (low) PID gains**
+⚠️ **Increase gains gradually during flight testing**
+⚠️ **Save working configurations to SD card**
+⚠️ **Keep a backup of good PID values**
+
+## Next Steps
+
+1. ✅ Upload firmware to both boards
+2. ✅ Connect hardware (I2C2, pullups, SD card)
+3. ✅ Power on and connect to WiFi
+4. ✅ Test web interface (change values, click Apply)
+5. ✅ Click "Save to SD" to make permanent
+6. ✅ Reboot and verify values load from SD
+7. 🚁 Begin flight testing with low gains!
 
 ---
 
-**Remember**: Perfect PID tuning takes time and practice. Don't get discouraged! Every professional drone pilot went through the same process. 🚁
+**System Status Indicators (Teensy Serial):**
+- `[SD] Status: OK` - SD card working
+- `[I2C2] Status: OK` - ESP32 connection ready
+- `[I2C2] PID configuration updated from ESP32` - Values received
+- `[SD] PID saved to SD card` - Configuration saved
 
-**Pro Tip**: Once you find good gains, write them down, save the code, and NEVER change them without documenting why!
+Enjoy safe tuning! 🛠️🚁
