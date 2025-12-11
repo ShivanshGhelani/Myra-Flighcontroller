@@ -8,7 +8,9 @@
 
 #include <Arduino.h>
 #include "Config.h"
-#include "I2CComm.h"
+#include "AHRS_ICM20948.h"
+#include "MS5611.h"
+#include "GPS.h"
 #include "RCInput.h"
 #include "PIDController.h"
 #include "MotorControl.h"

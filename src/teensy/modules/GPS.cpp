@@ -40,7 +40,8 @@ void setupGPS() {
 }
 
 void updateGPS() {
-    // Read available GPS data
+    // Read available GPS data from Serial1 (UART)
+    // This is the recommended method - reliable and efficient
     while (GPS_SERIAL.available() > 0) {
         char c = GPS_SERIAL.read();
         gps.encode(c);

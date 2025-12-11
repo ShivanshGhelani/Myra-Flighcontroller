@@ -13,14 +13,22 @@
  */
 
 #include <Arduino.h>
+#include <Wire.h>
 #include "modules/Config.h"
 #include "modules/SDStorage.h"
-#include "modules/I2CComm.h"
-#include "modules/I2C2Slave.h"
+#include "modules/AHRS_ICM20948.h"
+#include "modules/MS5611.h"
+#include "modules/GPS.h"
 #include "modules/RCInput.h"
 #include "modules/PIDController.h"
 #include "modules/MotorControl.h"
 #include "modules/FlightController.h"
+
+// Create sensor objects
+MS5611 barometer(Wire2, 0x77);
+
+// PID Configuration (needed for SD storage)
+PIDConfig currentPIDConfig;
 
 // ============================================================================
 // TIMING VARIABLES
@@ -39,9 +47,17 @@ void setup() {
     delay(2000); // Wait for USB to stabilize
     
     DEBUG_SERIAL.println("\n╔════════════════════════════════════════════════════════════════╗");
-    DEBUG_SERIAL.println("║         Teensy 4.1 - Flight Controller (Modular)              ║");
-    DEBUG_SERIAL.println("║    AHRS + RC + PID + Motors + Web Tuning @ 100Hz             ║");
+    DEBUG_SERIAL.println("║         Teensy 4.1 - Flight Controller (Fusion V2)           ║");
+    DEBUG_SERIAL.println("║    9DOF AHRS + Baro + GPS + RC + PID @ 100Hz                 ║");
     DEBUG_SERIAL.println("╚════════════════════════════════════════════════════════════════╝\n");
+    
+    // Initialize I2C buses FIRST (before any sensors)
+    Wire.begin();        // Wire for ICM-20948 (SDA=18, SCL=19)
+    Wire.setClock(400000);  // 400kHz I2C speed
+    Wire2.begin();       // Wire2 for MS5611 (SDA=25, SCL=24)
+    Wire2.setClock(400000); // 400kHz I2C speed
+    delay(100);  // Allow I2C buses to stabilize
+    DEBUG_SERIAL.println("✓ I2C buses initialized (Wire @ 400kHz, Wire2 @ 400kHz)");
     
     // Initialize SD card and load PID config
     if (setupSDCard()) {
@@ -58,10 +74,10 @@ void setup() {
     }
     
     // Initialize all modules
-    setupI2C();     // AHRS from Nano
-    setupI2C2Slave(); // PID tuning from ESP32
     setupRC();
     setupPID();
+    setupGPS();     // GPS on Serial5 @ 38400 baud
+    setupFlightController();  // This will initialize AHRS and barometer
     
     // Apply loaded PID config to controllers
     pid_roll.kp = currentPIDConfig.pitch_roll_kp;
@@ -75,13 +91,12 @@ void setup() {
     pid_yaw.kd = currentPIDConfig.yaw_kd;
     
     setupMotors();
-    setupFlightController();
     
     DEBUG_SERIAL.println("\n✓ All systems initialized");
-    DEBUG_SERIAL.println("Ready for flight!");
-    DEBUG_SERIAL.println("Web tuning: Connect to FlightController WiFi, open http://192.168.4.1\n");
-    DEBUG_SERIAL.println("Status: ARM | MODE | RC | AHRS | THR/YAW | R/P/Y | RAW_RC | MOTORS");
-    DEBUG_SERIAL.println("----------------------------------------------------------------");
+    DEBUG_SERIAL.println("\n🚁 READY FOR FLIGHT! 🚁");
+    DEBUG_SERIAL.println("\nStatus Format:");
+    DEBUG_SERIAL.println("ARM/DIS | MODE | RC | IMU | MAG | BARO | GPS | R/P/Y | Alt | Temp | Mag");
+    DEBUG_SERIAL.println("========================================================================\n");
 }
 
 // ============================================================================
@@ -95,8 +110,8 @@ void loop() {
     // Check for RC signal timeouts
     checkRCTimeouts();
     
-    // Apply any PID updates from ESP32
-    applyPIDConfig();
+    // Update GPS data (non-blocking)
+    updateGPS();
     
     // Run control loop at 100Hz (every 10ms = 10000μs)
     if (now_us - lastControlLoop >= controlLoopInterval) {

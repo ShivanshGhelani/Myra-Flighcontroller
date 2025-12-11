@@ -1,0 +1,132 @@
+#include "MS5611.h"
+
+MS5611::MS5611(TwoWire& wirePort, uint8_t address)
+    : wire(wirePort), addr(address), initialized(false),
+      pressure(0), temperature(0), altitude(0), seaLevelPressure(1013.25),
+      temperatureOffset(0), altitudeOffset(0), D1(0), D2(0) {
+    for (int i = 0; i < 8; i++) C[i] = 0;
+}
+
+bool MS5611::begin() {
+    wire.begin();
+    wire.setClock(400000);
+    
+    // Reset device
+    wire.beginTransmission(addr);
+    wire.write(CMD_RESET);
+    if (wire.endTransmission() != 0) {
+        return false;
+    }
+    delay(10);
+    
+    // Read calibration coefficients
+    if (!readPROM()) {
+        return false;
+    }
+    
+    initialized = true;
+    return true;
+}
+
+bool MS5611::readPROM() {
+    for (uint8_t i = 0; i < 8; i++) {
+        wire.beginTransmission(addr);
+        wire.write(CMD_PROM_READ + (i * 2));
+        if (wire.endTransmission() != 0) {
+            return false;
+        }
+        
+        if (wire.requestFrom(addr, (uint8_t)2) != 2) {
+            return false;
+        }
+        
+        C[i] = (wire.read() << 8) | wire.read();
+    }
+    
+    return true;
+}
+
+uint32_t MS5611::readADC(uint8_t cmd) {
+    // Start conversion
+    wire.beginTransmission(addr);
+    wire.write(cmd);
+    wire.endTransmission();
+    
+    // Wait for conversion (OSR=4096 takes ~10ms)
+    delay(10);
+    
+    // Read ADC result
+    wire.beginTransmission(addr);
+    wire.write(CMD_ADC_READ);
+    wire.endTransmission();
+    
+    if (wire.requestFrom(addr, (uint8_t)3) != 3) {
+        return 0;
+    }
+    
+    uint32_t result = 0;
+    result = (uint32_t)wire.read() << 16;
+    result |= (uint32_t)wire.read() << 8;
+    result |= wire.read();
+    
+    return result;
+}
+
+void MS5611::calculate() {
+    // Temperature calculation
+    int32_t dT = D2 - ((uint32_t)C[5] << 8);
+    int32_t TEMP = 2000 + ((int64_t)dT * C[6] / 8388608);
+    
+    // Pressure calculation with temperature compensation
+    int64_t OFF = ((int64_t)C[2] << 16) + ((int64_t)C[4] * dT / 128);
+    int64_t SENS = ((int64_t)C[1] << 15) + ((int64_t)C[3] * dT / 256);
+    
+    // Second order temperature compensation
+    int64_t T2 = 0, OFF2 = 0, SENS2 = 0;
+    
+    if (TEMP < 2000) {
+        T2 = ((int64_t)dT * dT) / 2147483648;
+        OFF2 = 5 * ((TEMP - 2000) * (TEMP - 2000)) / 2;
+        SENS2 = 5 * ((TEMP - 2000) * (TEMP - 2000)) / 4;
+        
+        if (TEMP < -1500) {
+            OFF2 = OFF2 + 7 * ((TEMP + 1500) * (TEMP + 1500));
+            SENS2 = SENS2 + 11 * ((TEMP + 1500) * (TEMP + 1500)) / 2;
+        }
+    }
+    
+    TEMP -= T2;
+    OFF -= OFF2;
+    SENS -= SENS2;
+    
+    int32_t P = ((D1 * SENS / 2097152) - OFF) / 8192;
+    
+    // CRITICAL: GY-63 2x correction ONLY applies to PRESSURE, NOT temperature!
+    // Temperature is correct as-is from MS5611 datasheet calculation
+    float rawTemp = TEMP / 100.0;  // Raw sensor temperature
+    temperature = rawTemp + temperatureOffset;  // Apply compensation for self-heating
+    pressure = (P / 100.0) / 2.0;  // hPa (divide by 2 for GY-63 modules)
+    
+    // Calculate altitude using barometric formula with configurable reference
+    // h = 44330 * (1 - (P/P0)^0.1903) where P0 = sea level pressure
+    // Use actual current sea level pressure for accurate altitude
+    float rawAltitude = 44330.0 * (1.0 - pow(pressure / seaLevelPressure, 0.1903));
+    altitude = rawAltitude + altitudeOffset;  // Add building/ground elevation offset
+}
+
+bool MS5611::update() {
+    if (!initialized) return false;
+    
+    // Read pressure ADC
+    D1 = readADC(CMD_CONV_D1_4096);
+    if (D1 == 0) return false;
+    
+    // Read temperature ADC
+    D2 = readADC(CMD_CONV_D2_4096);
+    if (D2 == 0) return false;
+    
+    // Calculate pressure, temperature, altitude
+    calculate();
+    
+    return true;
+}
