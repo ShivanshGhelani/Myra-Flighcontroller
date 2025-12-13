@@ -9,13 +9,13 @@
 #include <Arduino.h>
 
 // ============================================================================
-// I2C CONFIGURATION - NEW ARCHITECTURE (Direct Sensor Access)
+// I2C CONFIGURATION - NEW ARCHITECTURE (DMP Hardware Sensor Fusion)
 // ============================================================================
-// I2C (Wire) - ICM-20948 9DOF IMU @ 0x69, AK09916 Magnetometer @ 0x0C (via bypass)
+// I2C (Wire) - ICM-20948 9DOF IMU @ 0x69 with DMP (200Hz hardware quaternion fusion)
 #define I2C_SDA_PIN        18      // GPIO 18 (SDA - default Wire)
 #define I2C_SCL_PIN        19      // GPIO 19 (SCL - default Wire)
 #define ICM_ADDRESS        0x69    // ICM-20948 9DOF IMU address
-#define MAG_ADDRESS        0x0C    // AK09916 Magnetometer address (via I2C bypass)
+#define AHRS_UPDATE_RATE   200     // DMP hardware sensor fusion @ 200Hz
 
 // I2C1 (Wire1) - ESP32-S3 telemetry communication
 #define I2C1_SDA_PIN       17      // GPIO 17 (SDA1)
@@ -92,7 +92,7 @@ struct SystemHealth {
 // ============================================================================
 // Protocol: iBUS (115200 baud, 8N1, 32-byte packets)
 // Update Rate: ~55Hz (2x faster than SBUS!)
-// Connection: Receiver iBUS pin → Teensy Pin 0 (Serial1 RX)
+// Connection: Receiver iBUS pin → Teensy Pin 7 (Serial2 RX) - CHANGED FROM PIN 0
 // Channels: 14 (10 active for FlySky i6X transmitter)
 //
 // Channel Mapping:
@@ -108,9 +108,9 @@ struct SystemHealth {
 //   CH10 = VRB (Analog Knob B)
 //   CH11-14 = Unused
 
-#define IBUS_SERIAL      Serial1    // Hardware serial for iBUS (Pin 0 = RX1)
+#define IBUS_SERIAL      Serial2    // Hardware serial for iBUS (Pin 7 = RX2)
 #define IBUS_CHANNELS    14         // iBUS supports 14 channels
-#define IBUS_RX_PIN      0          // Teensy Pin 0 (Serial1 RX)
+#define IBUS_RX_PIN      7          // Teensy Pin 7 (Serial2 RX)
 
 // ============================================================================
 // MOTOR OUTPUT PINS (PWM capable)

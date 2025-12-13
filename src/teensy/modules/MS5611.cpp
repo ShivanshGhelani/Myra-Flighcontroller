@@ -9,7 +9,7 @@ MS5611::MS5611(TwoWire& wirePort, uint8_t address)
 
 bool MS5611::begin() {
     wire.begin();
-    wire.setClock(400000);
+    wire.setClock(100000); // 100kHz - barometer doesn't need speed
     
     // Reset device
     wire.beginTransmission(addr);

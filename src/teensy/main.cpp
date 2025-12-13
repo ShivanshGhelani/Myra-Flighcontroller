@@ -53,11 +53,11 @@ void setup() {
     
     // Initialize I2C buses FIRST (before any sensors)
     Wire.begin();        // Wire for ICM-20948 (SDA=18, SCL=19)
-    Wire.setClock(400000);  // 400kHz I2C speed
+    Wire.setClock(400000);  // 400kHz - MAX speed for DMP @ 200Hz (CRITICAL!)
     Wire2.begin();       // Wire2 for MS5611 (SDA=25, SCL=24)
-    Wire2.setClock(400000); // 400kHz I2C speed
+    Wire2.setClock(100000); // 100kHz - barometer not critical, saves CPU
     delay(100);  // Allow I2C buses to stabilize
-    DEBUG_SERIAL.println("✓ I2C buses initialized (Wire @ 400kHz, Wire2 @ 400kHz)");
+    DEBUG_SERIAL.println("✓ I2C buses initialized (Wire @ 400kHz, Wire2 @ 100kHz)");
     
     // Initialize SD card and load PID config
     if (setupSDCard()) {

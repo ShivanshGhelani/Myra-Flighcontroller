@@ -3,7 +3,7 @@
  * Reads iBUS protocol from FlySky FS-iA10B receiver
  * 
  * Protocol: iBUS (115200 baud, 8N1)
- * Connection: Receiver iBUS pin → Teensy Pin 0 (Serial1 RX)
+ * Connection: Receiver iBUS pin → Teensy Pin 7 (Serial2 RX)
  * Channels: 14 (10 used for FlySky i6X)
  * Update Rate: ~55Hz (2x faster than SBUS)
  */

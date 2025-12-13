@@ -32,8 +32,8 @@ void decodeIbusPacket() {
 }
 
 void readIbus() {
-    while (Serial1.available()) {
-        uint8_t inByte = Serial1.read();
+    while (Serial2.available()) {
+        uint8_t inByte = Serial2.read();
         unsigned long currentTime = millis();
         
         if (currentTime - lastByteTime > 3) {
@@ -90,12 +90,12 @@ int getPercent(uint16_t pwm) {
 
 void setup() {
     Serial.begin(115200);
-    Serial1.begin(115200, SERIAL_8N1);  // iBUS on Serial1 RX (Pin 0)
+    Serial2.begin(115200, SERIAL_8N1);  // iBUS on Serial2 RX (Pin 7)
     
     delay(2000);
     
     Serial.println("\n╔════════════════════════════════════════════════════════════════════════════╗");
-    Serial.println("║         iBUS RC RECEIVER - ALL 14 CHANNELS TEST                        ║");
+    Serial.println("║         iBUS RC RECEIVER - ALL 14 CHANNELS TEST (Pin 7)                ║");
     Serial.println("╚════════════════════════════════════════════════════════════════════════════╝");
     Serial.println();
     Serial.println("FlySky FS-iA10B Receiver → Teensy 4.1 Serial1 RX (Pin 0)");

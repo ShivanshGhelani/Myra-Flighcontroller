@@ -1,7 +1,7 @@
 /**
  * RC Input Module - iBUS Implementation
  * Protocol: iBUS (115200 baud, 8N1)
- * FlySky FS-iA10B receiver → Teensy Serial1 (Pin 0 = RX)
+ * FlySky FS-iA10B receiver → Teensy Serial2 (Pin 7 = RX)
  */
 
 #include "RCInput.h"
@@ -69,7 +69,7 @@ void setupRC() {
     
     DEBUG_SERIAL.println("  Protocol: iBUS (115200 baud)");
     DEBUG_SERIAL.println("  Channels: 14 (10 used)");
-    DEBUG_SERIAL.println("  Pin: Serial1 RX (GPIO 0)");
+    DEBUG_SERIAL.println("  Pin: Serial2 RX (GPIO 7)");
     DEBUG_SERIAL.println("  Status: Waiting for signal...");
 }
 
