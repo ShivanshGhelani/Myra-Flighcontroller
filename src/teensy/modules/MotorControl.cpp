@@ -1,63 +1,80 @@
 /**
- * Motor Control Module - Implementation
+ * Motor Control Module - PWM Implementation
+ * Classic ESC control using PWM signals (1000-2000µs)
  */
 
 #include "MotorControl.h"
 
 // Motor outputs (PWM values in microseconds)
-uint16_t motor_fl = MOTOR_MIN;  // Front Left
-uint16_t motor_fr = MOTOR_MIN;  // Front Right
-uint16_t motor_rr = MOTOR_MIN;  // Rear Right
-uint16_t motor_rl = MOTOR_MIN;  // Rear Left
+uint16_t motor_fl = 1000;
+uint16_t motor_fr = 1000;
+uint16_t motor_rr = 1000;
+uint16_t motor_rl = 1000;
+
+// Convert microseconds to PWM duty cycle
+// Teensy 4.1 @ 12-bit resolution, 400Hz PWM
+static inline uint32_t usToDuty(uint16_t us) {
+    // PWM period = 2500µs @ 400Hz
+    // Duty range = 0-4095 (12-bit)
+    return (uint32_t)us * 4095 / 2500;
+}
 
 void setupMotors() {
-    DEBUG_SERIAL.println("[MOTORS] Initializing ESC outputs...");
+    DEBUG_SERIAL.println("[MOTORS] Initializing PWM outputs...");
     
-    // Configure motor pins as outputs with PWM (ESC requires 50-490Hz)
-    analogWriteFrequency(MOTOR_FL_PIN, MOTOR_FREQ);
-    analogWriteFrequency(MOTOR_FR_PIN, MOTOR_FREQ);
-    analogWriteFrequency(MOTOR_RR_PIN, MOTOR_FREQ);
-    analogWriteFrequency(MOTOR_RL_PIN, MOTOR_FREQ);
+    // 12-bit resolution (0-4095)
+    analogWriteResolution(12);
     
-    analogWriteResolution(16);  // 16-bit resolution for smooth control
+    // Set PWM frequency to 400Hz (ESC standard)
+    analogWriteFrequency(MOTOR_FL_PIN, 400);
+    analogWriteFrequency(MOTOR_FR_PIN, 400);
+    analogWriteFrequency(MOTOR_RR_PIN, 400);
+    analogWriteFrequency(MOTOR_RL_PIN, 400);
     
+    // Configure pins as outputs
     pinMode(MOTOR_FL_PIN, OUTPUT);
     pinMode(MOTOR_FR_PIN, OUTPUT);
     pinMode(MOTOR_RR_PIN, OUTPUT);
     pinMode(MOTOR_RL_PIN, OUTPUT);
     
-    // Set all motors to minimum (safety)
+    // Initialize to stopped (1000µs)
     stopAllMotors();
     
-    DEBUG_SERIAL.print("  Frequency: ");
-    DEBUG_SERIAL.print(MOTOR_FREQ);
-    DEBUG_SERIAL.println(" Hz");
+    DEBUG_SERIAL.println("  Mode: PWM 400Hz");
+    DEBUG_SERIAL.println("  Range: 1000-2000µs");
     DEBUG_SERIAL.println("  Status: OK (ALL STOPPED)");
 }
 
-void setMotorPWM(uint8_t pin, uint16_t pulse_us) {
-    // Convert microseconds (1000-2000) to 16-bit PWM value
-    // PWM period = 1/MOTOR_FREQ seconds = 1000000/MOTOR_FREQ microseconds
-    uint32_t period_us = 1000000 / MOTOR_FREQ;
-    uint32_t duty = ((uint32_t)pulse_us * 65536) / period_us;
-    analogWrite(pin, duty);
-}
-
 void stopAllMotors() {
-    motor_fl = MOTOR_MIN;
-    motor_fr = MOTOR_MIN;
-    motor_rr = MOTOR_MIN;
-    motor_rl = MOTOR_MIN;
+    motor_fl = 1000;
+    motor_fr = 1000;
+    motor_rr = 1000;
+    motor_rl = 1000;
     
-    setMotorPWM(MOTOR_FL_PIN, MOTOR_MIN);
-    setMotorPWM(MOTOR_FR_PIN, MOTOR_MIN);
-    setMotorPWM(MOTOR_RR_PIN, MOTOR_MIN);
-    setMotorPWM(MOTOR_RL_PIN, MOTOR_MIN);
+    analogWrite(MOTOR_FL_PIN, usToDuty(1000));
+    analogWrite(MOTOR_FR_PIN, usToDuty(1000));
+    analogWrite(MOTOR_RR_PIN, usToDuty(1000));
+    analogWrite(MOTOR_RL_PIN, usToDuty(1000));
 }
 
 void motorMixer(float throttle, float roll_correction, float pitch_correction, float yaw_correction) {
-    // Convert throttle (0.0-1.0) to PWM range (1000-2000μs)
-    float base_throttle = MOTOR_MIN + (throttle * (MOTOR_MAX - MOTOR_MIN));
+    // CRITICAL: Hard idle floor - motors MUST spin after arming
+    // Raised for 2213 motors + 9-10" props to prevent stall at liftoff
+    #define MOTOR_IDLE_US 1180
+    
+    float base;
+    if (throttle < 0.05f) {
+        // Below 5% throttle = hard idle
+        base = MOTOR_IDLE_US;
+    } else {
+        // Above 5% = throttle response (1120 to 1820µs)
+        base = MOTOR_IDLE_US + throttle * 700;
+    }
+    
+    // CRITICAL: Scale corrections by throttle (prevents flip at low throttle)
+    // At low throttle → gentle control
+    // At hover → full authority
+    float authority = constrain(throttle, 0.2f, 1.0f);
     
     // X-configuration motor mixing:
     // Front Left  (FL): +Roll, +Pitch, -Yaw
@@ -65,20 +82,20 @@ void motorMixer(float throttle, float roll_correction, float pitch_correction, f
     // Rear Right  (RR): -Roll, -Pitch, -Yaw
     // Rear Left   (RL): +Roll, -Pitch, +Yaw
     
-    float fl = base_throttle + roll_correction + pitch_correction - yaw_correction;
-    float fr = base_throttle - roll_correction + pitch_correction + yaw_correction;
-    float rr = base_throttle - roll_correction - pitch_correction - yaw_correction;
-    float rl = base_throttle + roll_correction - pitch_correction + yaw_correction;
+    float fl = base + authority * (roll_correction + pitch_correction - yaw_correction);
+    float fr = base + authority * (-roll_correction + pitch_correction + yaw_correction);
+    float rr = base + authority * (-roll_correction - pitch_correction - yaw_correction);
+    float rl = base + authority * (roll_correction - pitch_correction + yaw_correction);
     
-    // Constrain motor values to valid ESC range
-    motor_fl = constrain((uint16_t)fl, MOTOR_MIN, MOTOR_MAX);
-    motor_fr = constrain((uint16_t)fr, MOTOR_MIN, MOTOR_MAX);
-    motor_rr = constrain((uint16_t)rr, MOTOR_MIN, MOTOR_MAX);
-    motor_rl = constrain((uint16_t)rl, MOTOR_MIN, MOTOR_MAX);
+    // Constrain to valid ESC range (1000-2000µs)
+    motor_fl = constrain((uint16_t)fl, 1000, 2000);
+    motor_fr = constrain((uint16_t)fr, 1000, 2000);
+    motor_rr = constrain((uint16_t)rr, 1000, 2000);
+    motor_rl = constrain((uint16_t)rl, 1000, 2000);
     
     // Send PWM signals to ESCs
-    setMotorPWM(MOTOR_FL_PIN, motor_fl);
-    setMotorPWM(MOTOR_FR_PIN, motor_fr);
-    setMotorPWM(MOTOR_RR_PIN, motor_rr);
-    setMotorPWM(MOTOR_RL_PIN, motor_rl);
+    analogWrite(MOTOR_FL_PIN, usToDuty(motor_fl));
+    analogWrite(MOTOR_FR_PIN, usToDuty(motor_fr));
+    analogWrite(MOTOR_RR_PIN, usToDuty(motor_rr));
+    analogWrite(MOTOR_RL_PIN, usToDuty(motor_rl));
 }

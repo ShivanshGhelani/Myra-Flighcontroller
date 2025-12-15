@@ -7,13 +7,37 @@
 #include "I2CComm.h"
 
 AsyncWebServer server(WEB_SERVER_PORT);
+DNSServer dnsServer;
 PIDParams currentPID;
+
+const byte DNS_PORT = 53;
 
 void setupWebServer() {
     DEBUG_SERIAL.println("[WiFi] Starting Access Point...");
     
-    // Start WiFi in AP mode
-    WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASSWORD);
+    // Disconnect any existing connections (critical for XIAO ESP32-S3)
+    WiFi.disconnect(true);
+    delay(100);
+    
+    // Configure AP with specific settings for XIAO ESP32-S3
+    WiFi.mode(WIFI_AP);
+    delay(100);
+    
+    // Start WiFi in AP mode with manual IP configuration
+    IPAddress local_IP(192, 168, 4, 1);
+    IPAddress gateway(192, 168, 4, 1);
+    IPAddress subnet(255, 255, 255, 0);
+    
+    WiFi.softAPConfig(local_IP, gateway, subnet);
+    
+    bool apStarted = WiFi.softAP(WIFI_AP_SSID, WIFI_AP_PASSWORD, 1, 0, 4); // Channel 1, hidden=0, max_conn=4
+    
+    if (!apStarted) {
+        DEBUG_SERIAL.println("  ERROR: Failed to start AP!");
+        return;
+    }
+    
+    delay(500); // Give AP time to stabilize
     
     IPAddress IP = WiFi.softAPIP();
     DEBUG_SERIAL.print("  SSID: ");
@@ -22,6 +46,8 @@ void setupWebServer() {
     DEBUG_SERIAL.println(WIFI_AP_PASSWORD);
     DEBUG_SERIAL.print("  IP Address: ");
     DEBUG_SERIAL.println(IP);
+    DEBUG_SERIAL.print("  Clients: ");
+    DEBUG_SERIAL.println(WiFi.softAPgetStationNum());
     
     // Initialize default PID values
     currentPID.pitch_roll_kp = DEFAULT_PR_KP;
@@ -53,18 +79,75 @@ void setupWebServer() {
         }
     });
     
-    // Route: Get system health (IMU, RC, Armed status)
-    server.on("/health", HTTP_GET, [](AsyncWebServerRequest *request){
-        SystemHealth health;
-        if (requestSystemHealth(health)) {
+    // Route: Get telemetry status (ATOMIC - SINGLE SOURCE OF TRUTH for all UI indicators)
+    server.on("/telemetry", HTTP_GET, [](AsyncWebServerRequest *request){
+        TelemetryStatus status;
+        I2CResult result = requestTelemetryStatus(status);
+        
+        if (result == I2C_OK) {
+            // Real data received - update UI
             String json = "{";
-            json += "\"armed\":" + String(health.armed ? "true" : "false") + ",";
-            json += "\"ahrs\":" + String(health.ahrs_ok ? "true" : "false") + ",";
-            json += "\"rc\":" + String(health.rc_ok ? "true" : "false");
+            json += "\"result\":\"ok\",";
+            json += "\"armed\":" + String(status.armed ? "true" : "false") + ",";
+            json += "\"ahrs\":" + String(status.ahrs_ok ? "true" : "false") + ",";
+            json += "\"rc\":" + String(status.rc_ok ? "true" : "false") + ",";
+            json += "\"gps\":" + String(status.gps_valid ? "true" : "false");
+            json += "}";
+            request->send(200, "application/json", json);
+        } else if (result == I2C_CACHED) {
+            // Cached data - tell UI to NOT update (prevents flicker)
+            String json = "{";
+            json += "\"result\":\"cached\",";
+            json += "\"armed\":" + String(status.armed ? "true" : "false") + ",";
+            json += "\"ahrs\":" + String(status.ahrs_ok ? "true" : "false") + ",";
+            json += "\"rc\":" + String(status.rc_ok ? "true" : "false") + ",";
+            json += "\"gps\":" + String(status.gps_valid ? "true" : "false");
             json += "}";
             request->send(200, "application/json", json);
         } else {
-            request->send(500, "application/json", "{\"error\":\"I2C Error\"}");
+            // I2C_FAIL - link lost
+            request->send(503, "application/json", "{\"result\":\"fail\",\"error\":\"LINK LOST\"}");
+        }
+    });
+    
+    // Route: Get sensor data (GPS, altitude, temperature)
+    server.on("/sensors", HTTP_GET, [](AsyncWebServerRequest *request){
+        SensorData sensors;
+        I2CResult result = requestSensorData(sensors);
+        
+        if (result == I2C_OK) {
+            // Real data received - update UI
+            String json = "{";
+            json += "\"result\":\"ok\",";
+            json += "\"gps_valid\":" + String(sensors.gps_valid ? "true" : "false") + ",";
+            json += "\"latitude\":" + String(sensors.latitude, 6) + ",";
+            json += "\"longitude\":" + String(sensors.longitude, 6) + ",";
+            json += "\"gps_altitude\":" + String(sensors.gps_altitude, 1) + ",";
+            json += "\"satellites\":" + String(sensors.satellites) + ",";
+            json += "\"baro_altitude\":" + String(sensors.baro_altitude, 2) + ",";
+            json += "\"altitude_agl\":" + String(sensors.altitude_agl, 2) + ",";
+            json += "\"temperature\":" + String(sensors.temperature, 1) + ",";
+            json += "\"pressure\":" + String(sensors.pressure, 2);
+            json += "}";
+            request->send(200, "application/json", json);
+        } else if (result == I2C_CACHED) {
+            // Cached data - tell UI to NOT update
+            String json = "{";
+            json += "\"result\":\"cached\",";
+            json += "\"gps_valid\":" + String(sensors.gps_valid ? "true" : "false") + ",";
+            json += "\"latitude\":" + String(sensors.latitude, 6) + ",";
+            json += "\"longitude\":" + String(sensors.longitude, 6) + ",";
+            json += "\"gps_altitude\":" + String(sensors.gps_altitude, 1) + ",";
+            json += "\"satellites\":" + String(sensors.satellites) + ",";
+            json += "\"baro_altitude\":" + String(sensors.baro_altitude, 2) + ",";
+            json += "\"altitude_agl\":" + String(sensors.altitude_agl, 2) + ",";
+            json += "\"temperature\":" + String(sensors.temperature, 1) + ",";
+            json += "\"pressure\":" + String(sensors.pressure, 2);
+            json += "}";
+            request->send(200, "application/json", json);
+        } else {
+            // I2C_FAIL - link lost
+            request->send(503, "application/json", "{\"result\":\"fail\",\"error\":\"LINK LOST\"}");
         }
     });
     
@@ -78,10 +161,41 @@ void setupWebServer() {
         handleSaveRequest(request);
     });
     
-    // Start server
+    // Captive portal handlers - redirect all requests to main page
+    server.onNotFound([](AsyncWebServerRequest *request){
+        DEBUG_SERIAL.println("[Web] Captive portal redirect: " + request->url());
+        request->send(200, "text/html", getHTMLPage());
+    });
+    
+    // Handle common captive portal detection URLs
+    server.on("/generate_204", HTTP_GET, [](AsyncWebServerRequest *request){
+        request->send(200, "text/html", getHTMLPage());
+    });
+    server.on("/gen_204", HTTP_GET, [](AsyncWebServerRequest *request){
+        request->send(200, "text/html", getHTMLPage());
+    });
+    server.on("/hotspot-detect.html", HTTP_GET, [](AsyncWebServerRequest *request){
+        request->send(200, "text/html", getHTMLPage());
+    });
+    server.on("/connecttest.txt", HTTP_GET, [](AsyncWebServerRequest *request){
+        request->send(200, "text/plain", "Microsoft Connect Test");
+    });
+    
+    // Configure default headers for CORS
+    DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
+    DefaultHeaders::Instance().addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    DefaultHeaders::Instance().addHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+    
+    // Start DNS server for captive portal
+    dnsServer.start(DNS_PORT, "*", local_IP);
+    DEBUG_SERIAL.println("✓ DNS server started (captive portal)");
+    
+    // Start web server
     server.begin();
     DEBUG_SERIAL.println("[Web] Server started on port 80");
     DEBUG_SERIAL.println("  Access at: http://192.168.4.1");
+    DEBUG_SERIAL.println("  Captive portal enabled");
+    DEBUG_SERIAL.println("  Waiting for client connections...");
 }
 
 String getHTMLPage() {
@@ -279,6 +393,26 @@ String getHTMLPage() {
                 <span class="indicator"></span>
                 <span>IMU: OK</span>
             </div>
+            <div id="rcHealth" class="health-item ok">
+                <span class="indicator"></span>
+                <span>RC: OK</span>
+            </div>
+            <div id="gpsHealth" class="health-item error">
+                <span class="indicator"></span>
+                <span>GPS: No Fix</span>
+            </div>
+        </div>
+        
+        <div class="param-group">
+            <h3>📡 Sensor Data</h3>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; font-size: 14px;">
+                <div><strong>GPS:</strong> <span id="gpsCoords">--</span></div>
+                <div><strong>Satellites:</strong> <span id="gpsSats">--</span></div>
+                <div><strong>GPS Alt:</strong> <span id="gpsAlt">-- m</span></div>
+                <div><strong>Baro Alt:</strong> <span id="baroAlt">-- m</span></div>
+                <div><strong>Temperature:</strong> <span id="temp">-- °C</span></div>
+                <div><strong>Pressure:</strong> <span id="pressure">-- hPa</span></div>
+            </div>
         </div>
         
         <div class="param-group">
@@ -337,19 +471,59 @@ String getHTMLPage() {
     </div>
     
     <script>
+        // NO DEBOUNCING NEEDED - Real data is truth, cached data is frozen
+        // FreeRTOS mutex prevents I2C collisions
+        // Single /telemetry endpoint is atomic
+        
+        // Store latest altitude (AGL - height above ground) for GPS status display
+        let lastAGLAltitude = 0.0;
+        
         // Load current PID values on page load
         window.onload = function() {
             loadPID();
             updateHealth();
-            // Update health status every 1 second for real-time monitoring
-            setInterval(updateHealth, 1000);
+            updateSensors();
+            // Telemetry polling: 5 seconds (status indicators)
+            setInterval(updateHealth, 5000);
+            // Sensor polling: 5 seconds (GPS coords, altitude, temp)
+            setInterval(updateSensors, 5000);
         };
         
         function updateHealth() {
-            fetch('/health')
+            fetch('/telemetry')
                 .then(response => response.json())
                 .then(data => {
-                    // Update armed status
+                    // Skip UI update if cached data (prevents flicker from stale data)
+                    if (data.result === 'cached') {
+                        console.log('Cached telemetry, UI frozen (prevents false transitions)');
+                        return; // DO NOT update UI - maintain last known good state
+                    }
+                    
+                    // If link lost, show error state (FAIL-SAFE: force DISARMED + errors)
+                    if (data.result === 'fail') {
+                        const statusDiv = document.getElementById('armedStatus');
+                        statusDiv.textContent = '❌ LINK LOST - DISARMED';
+                        statusDiv.className = 'armed-status disarmed';
+                        document.querySelector('.btn-apply').disabled = false;
+                        document.querySelector('.btn-save').disabled = false;
+                        
+                        const ahrsDiv = document.getElementById('ahrsHealth');
+                        ahrsDiv.className = 'health-item error';
+                        ahrsDiv.innerHTML = '<span class=\"indicator\"></span><span>IMU: Link Lost</span>';
+                        
+                        const rcDiv = document.getElementById('rcHealth');
+                        rcDiv.className = 'health-item error';
+                        rcDiv.innerHTML = '<span class=\"indicator\"></span><span>RC: Link Lost</span>';
+                        
+                        const gpsDiv = document.getElementById('gpsHealth');
+                        gpsDiv.className = 'health-item error';
+                        gpsDiv.innerHTML = '<span class=\"indicator\"></span><span>GPS: Link Lost</span>';
+                        return;
+                    }
+                    
+                    // Real data (result === 'ok') - SINGLE SOURCE OF TRUTH
+                    console.log('Telemetry OK:', data);
+                    
                     const statusDiv = document.getElementById('armedStatus');
                     const applyBtn = document.querySelector('.btn-apply');
                     const saveBtn = document.querySelector('.btn-save');
@@ -370,14 +544,93 @@ String getHTMLPage() {
                     const ahrsDiv = document.getElementById('ahrsHealth');
                     if (data.ahrs) {
                         ahrsDiv.className = 'health-item ok';
-                        ahrsDiv.innerHTML = '<span class="indicator"></span><span>IMU: Connected</span>';
+                        ahrsDiv.innerHTML = '<span class=\"indicator\"></span><span>IMU: Connected</span>';
                     } else {
                         ahrsDiv.className = 'health-item error';
-                        ahrsDiv.innerHTML = '<span class="indicator"></span><span>IMU: Disconnected</span>';
+                        ahrsDiv.innerHTML = '<span class=\"indicator\"></span><span>IMU: Disconnected</span>';
+                    }
+                    
+                    // Update RC status
+                    const rcDiv = document.getElementById('rcHealth');
+                    if (data.rc) {
+                        rcDiv.className = 'health-item ok';
+                        rcDiv.innerHTML = '<span class=\"indicator\"></span><span>RC: Connected</span>';
+                    } else {
+                        rcDiv.className = 'health-item error';
+                        rcDiv.innerHTML = '<span class=\"indicator\"></span><span>RC: Disconnected</span>';
+                    }
+                    
+                    // Update GPS status from telemetry (SINGLE SOURCE)
+                    const gpsDiv = document.getElementById('gpsHealth');
+                    if (data.gps) {
+                        gpsDiv.className = 'health-item ok';
+                        gpsDiv.innerHTML = '<span class=\"indicator\"></span><span>GPS: ' + lastAGLAltitude.toFixed(1) + 'm AGL</span>';
+                    } else {
+                        gpsDiv.className = 'health-item error';
+                        gpsDiv.innerHTML = '<span class=\"indicator\"></span><span>GPS: No Fix</span>';
                     }
                 })
                 .catch(error => {
-                    console.error('Health check error:', error);
+                    console.error('Telemetry error:', error);
+                    // On network error, force DISARMED
+                    const statusDiv = document.getElementById('armedStatus');
+                    statusDiv.textContent = '❌ NETWORK ERROR';
+                    statusDiv.className = 'armed-status disarmed';
+                });
+        }
+        
+        function updateSensors() {
+            fetch('/sensors')
+                .then(response => response.json())
+                .then(data => {
+                    // Skip UI update if cached data (prevents flicker)
+                    if (data.result === 'cached') {
+                        console.log('Cached sensor data, UI frozen');
+                        return; // DO NOT update UI - maintain last known state
+                    }
+                    
+                    // If link lost, clear sensor data (but DON'T touch GPS status - that's from /telemetry)
+                    if (data.result === 'fail') {
+                        document.getElementById('gpsCoords').textContent = '--';
+                        document.getElementById('gpsAlt').textContent = '-- m';
+                        document.getElementById('gpsSats').textContent = '--';
+                        document.getElementById('baroAlt').textContent = '-- m';
+                        document.getElementById('temp').textContent = '-- °C';
+                        document.getElementById('pressure').textContent = '-- hPa';
+                        return;
+                    }
+                    
+                    // Real data (result === 'ok') - update SENSOR DATA ONLY (not status)
+                    console.log('Real sensor data:', data);
+                    
+                    // Store AGL altitude (height above ground) for GPS status display
+                    lastAGLAltitude = data.altitude_agl;
+                    
+                    // DO NOT update GPS health indicator - that comes from /telemetry ONLY
+                    // Sensors are DATA, not STATE
+                    
+                    // Update GPS coordinates
+                    if (data.gps_valid) {
+                        document.getElementById('gpsCoords').textContent = 
+                            data.latitude.toFixed(6) + ', ' + data.longitude.toFixed(6);
+                        document.getElementById('gpsAlt').textContent = data.gps_altitude.toFixed(1) + ' m';
+                    } else {
+                        document.getElementById('gpsCoords').textContent = '--';
+                        document.getElementById('gpsAlt').textContent = '-- m';
+                    }
+                    
+                    // Update satellite count
+                    document.getElementById('gpsSats').textContent = data.satellites;
+                    
+                    // Update barometer data
+                    document.getElementById('baroAlt').textContent = data.baro_altitude.toFixed(2) + ' m';
+                    document.getElementById('temp').textContent = data.temperature.toFixed(1) + ' °C';
+                    document.getElementById('pressure').textContent = data.pressure.toFixed(2) + ' hPa';
+                })
+                .catch(error => {
+                    console.error('Sensor data error:', error);
+                    // On network error, show link lost
+                    document.getElementById('gpsHealth').innerHTML = '<span class=\"indicator\"></span><span>GPS: Network Error</span>';
                 });
         }
         
@@ -463,36 +716,75 @@ String getPIDJSON() {
 }
 
 void handlePIDUpdate(AsyncWebServerRequest *request) {
-    // Parse parameters
+    // Parse and VALIDATE parameters (CRITICAL SAFETY)
     if (request->hasParam("pr_kp", true)) {
-        currentPID.pitch_roll_kp = request->getParam("pr_kp", true)->value().toFloat();
+        float val = request->getParam("pr_kp", true)->value().toFloat();
+        currentPID.pitch_roll_kp = constrain(val, PID_KP_MIN, PID_KP_MAX);
+        if (val != currentPID.pitch_roll_kp) {
+            DEBUG_SERIAL.printf("[Web] Clamped Kp: %.2f -> %.2f\n", val, currentPID.pitch_roll_kp);
+        }
     }
     if (request->hasParam("pr_ki", true)) {
-        currentPID.pitch_roll_ki = request->getParam("pr_ki", true)->value().toFloat();
+        float val = request->getParam("pr_ki", true)->value().toFloat();
+        currentPID.pitch_roll_ki = constrain(val, PID_KI_MIN, PID_KI_MAX);
+        if (val != currentPID.pitch_roll_ki) {
+            DEBUG_SERIAL.printf("[Web] Clamped Ki: %.2f -> %.2f\n", val, currentPID.pitch_roll_ki);
+        }
     }
     if (request->hasParam("pr_kd", true)) {
-        currentPID.pitch_roll_kd = request->getParam("pr_kd", true)->value().toFloat();
+        float val = request->getParam("pr_kd", true)->value().toFloat();
+        currentPID.pitch_roll_kd = constrain(val, PID_KD_MIN, PID_KD_MAX);
+        if (val != currentPID.pitch_roll_kd) {
+            DEBUG_SERIAL.printf("[Web] Clamped Kd: %.2f -> %.2f\n", val, currentPID.pitch_roll_kd);
+        }
     }
     if (request->hasParam("yaw_kp", true)) {
-        currentPID.yaw_kp = request->getParam("yaw_kp", true)->value().toFloat();
+        float val = request->getParam("yaw_kp", true)->value().toFloat();
+        currentPID.yaw_kp = constrain(val, PID_KP_MIN, PID_KP_MAX);
+        if (val != currentPID.yaw_kp) {
+            DEBUG_SERIAL.printf("[Web] Clamped Yaw Kp: %.2f -> %.2f\n", val, currentPID.yaw_kp);
+        }
     }
     if (request->hasParam("yaw_ki", true)) {
-        currentPID.yaw_ki = request->getParam("yaw_ki", true)->value().toFloat();
+        float val = request->getParam("yaw_ki", true)->value().toFloat();
+        currentPID.yaw_ki = constrain(val, PID_KI_MIN, PID_KI_MAX);
+        if (val != currentPID.yaw_ki) {
+            DEBUG_SERIAL.printf("[Web] Clamped Yaw Ki: %.2f -> %.2f\n", val, currentPID.yaw_ki);
+        }
     }
     if (request->hasParam("yaw_kd", true)) {
-        currentPID.yaw_kd = request->getParam("yaw_kd", true)->value().toFloat();
+        float val = request->getParam("yaw_kd", true)->value().toFloat();
+        currentPID.yaw_kd = constrain(val, PID_KD_MIN, PID_KD_MAX);
+        if (val != currentPID.yaw_kd) {
+            DEBUG_SERIAL.printf("[Web] Clamped Yaw Kd: %.2f -> %.2f\n", val, currentPID.yaw_kd);
+        }
     }
     if (request->hasParam("dt", true)) {
-        currentPID.dt = request->getParam("dt", true)->value().toFloat();
+        float val = request->getParam("dt", true)->value().toFloat();
+        currentPID.dt = constrain(val, PID_DT_MIN, PID_DT_MAX);
+        if (val != currentPID.dt) {
+            DEBUG_SERIAL.printf("[Web] Clamped dt: %.3f -> %.3f\n", val, currentPID.dt);
+        }
+    }
+    
+    // Check for NaN (corrupted input)
+    if (isnan(currentPID.pitch_roll_kp) || isnan(currentPID.pitch_roll_ki) || 
+        isnan(currentPID.pitch_roll_kd) || isnan(currentPID.yaw_kp) || 
+        isnan(currentPID.yaw_ki) || isnan(currentPID.yaw_kd) || isnan(currentPID.dt)) {
+        DEBUG_SERIAL.println("[Web] REJECTED: NaN detected in PID values");
+        request->send(400, "text/plain", "Invalid values (NaN)");
+        return;
     }
     
     // Send to Teensy via I2C
     bool success = sendPIDValues(currentPID);
     
     if (success) {
+        DEBUG_SERIAL.println("[Web] PID values sent to Teensy successfully");
         request->send(200, "text/plain", "OK");
     } else {
-        request->send(500, "text/plain", "I2C Error");
+        DEBUG_SERIAL.println("[Web] Failed to send PID values (I2C Error or NACK)");
+        request->send(500, "text/plain", "Failed: Armed or I2C Error");
     }
 }
 
@@ -504,4 +796,9 @@ void handleSaveRequest(AsyncWebServerRequest *request) {
     } else {
         request->send(500, "text/plain", "Save Failed");
     }
+}
+
+void handleWebServer() {
+    // Process DNS requests for captive portal
+    dnsServer.processNextRequest();
 }

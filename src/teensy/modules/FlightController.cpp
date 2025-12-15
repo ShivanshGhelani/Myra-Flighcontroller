@@ -23,10 +23,13 @@ static float baro_bias = 0.0f;              // Slow thermal drift correction
 static float accel_z_bias = 0.0f;           // Vertical accel bias (gravity removal error)
 static bool altitude_zeroed = false;        // True after ARM zeroing
 static bool was_armed = false;              // Track ARM state transition
-static const float ACCEL_WEIGHT = 0.98f;    // Trust accel prediction 98% (IN FLIGHT)
-static const float BARO_WEIGHT = 0.02f;     // Baro correction 2% (IN FLIGHT)
+static bool baro_initialized = false;       // True after first baro update (replaces 0.0f sentinel)
 static const float BIAS_LEARN_RATE = 0.0005f; // Baro bias learning (30-60s time constant)
-static const float ACCEL_BIAS_LEARN_RATE = 0.001f; // Accel bias learning when stationary
+static const float ACCEL_BIAS_LEARN_RATE = 0.001f; // Accel bias learning when DISARMED only
+static const float BARO_DT = 0.1f;          // Barometer update period (10Hz = 0.1s)
+// Correction gains for altitude error feedback (rate-independent, scaled by BARO_DT)
+static const float K_ALT = 0.02f;  // Altitude correction gain (m/s per m error)
+static const float K_VEL = 0.1f;   // Velocity correction gain (m/s² per m error)
 
 void setupFlightController() {
     DEBUG_SERIAL.println("\n[FLIGHT CONTROLLER] Initializing...");
@@ -110,8 +113,9 @@ void controlLoop() {
         altitude_zero = barometer.getAltitude();
         altitude_fused = 0.0f;          // Reset to 0 AGL
         vertical_velocity = 0.0f;       // Reset velocity
-        last_baro_altitude = 0.0f;
+        last_baro_altitude = 0.0f;      // Will be initialized on first baro update
         baro_bias = 0.0f;               // Reset bias estimator
+        baro_initialized = false;       // Force re-initialization on first baro update
         altitude_zeroed = true;
         
         DEBUG_SERIAL.print("[ALTITUDE] ZEROED AT ARM: ");
@@ -122,61 +126,69 @@ void controlLoop() {
     was_armed = currently_armed;  // Track state for next loop
     
     // ===== ALTITUDE ESTIMATION: State-Aware Complementary Filter =====
-    // Detect stationary-on-ground state: trust baro 100%, learn accel bias
     if (altitude_zeroed) {
-        // State detection: ON GROUND if disarmed OR (armed but low throttle + stable orientation)
+        // CRITICAL: Detect FLYING state (not just ARMED)
+        // ARMED at idle throttle = still on ground = DO NOT integrate accel
+        // Only integrate accel when actually flying (throttle > threshold)
         bool is_disarmed = !isArmed();
-        bool low_throttle = (motor_fl == MOTOR_MIN && motor_fr == MOTOR_MIN);
-        bool stable_orientation = (fabs(current_roll) < 10.0f && fabs(current_pitch) < 10.0f);
+        bool flying = isArmed() && (rc_throttle_input > 0.1f);  // 10% throttle threshold
         
-        bool is_on_ground = is_disarmed || (low_throttle && stable_orientation);
-        
-        if (is_on_ground) {
-            // ===== ON GROUND: Trust baro 100%, learn accel bias =====
+        if (is_disarmed) {
+            // ===== DISARMED: Trust baro 100%, learn accel bias =====
             // Force velocity to zero (no motion on ground)
             vertical_velocity = 0.0f;
             
             // Learn vertical accel bias (gravity removal error)
-            // This corrects IMU calibration errors that cause integrator drift
+            // ONLY when disarmed - prevents bias corruption from vibration/thrust
             float pitch_rad = current_pitch * DEG_TO_RAD;
             float roll_rad = current_roll * DEG_TO_RAD;
             
-            float a_z_world = accel_x * sin(pitch_rad)
-                            - accel_y * sin(roll_rad) * cos(pitch_rad)
-                            + accel_z * cos(roll_rad) * cos(pitch_rad)
-                            - 1.0f;  // Nominal gravity removal
+            // Raw world-frame vertical accel (before bias removal)
+            float a_z_raw = accel_x * sin(pitch_rad)
+                          - accel_y * sin(roll_rad) * cos(pitch_rad)
+                          + accel_z * cos(roll_rad) * cos(pitch_rad);
             
-            // On ground, a_z_world SHOULD be zero. Any non-zero value is bias.
-            accel_z_bias += ACCEL_BIAS_LEARN_RATE * a_z_world;  // Learn bias slowly
+            // On ground disarmed, vertical accel SHOULD equal +1.0g (Earth frame)
+            // Any deviation is IMU calibration error
+            float accel_error = a_z_raw - 1.0f;  // Should be zero
+            accel_z_bias += ACCEL_BIAS_LEARN_RATE * accel_error;  // Learn bias slowly
             accel_z_bias = constrain(accel_z_bias, -0.5f, 0.5f);  // Clamp to ±0.5g
             
             // Skip accel integration (prevents drift on bench)
+        } else if (!flying) {
+            // ===== ARMED BUT NOT FLYING (idle throttle on ground) =====
+            // This is the critical state: armed at idle throttle
+            // Motors may be spinning, power rails changed, bias is no longer valid
+            // DO NOT integrate accel - creates fake descent
+            vertical_velocity = 0.0f;  // Force velocity to zero
+            // Skip accel integration
         } else {
-            // ===== IN FLIGHT: Full sensor fusion active =====
+            // ===== FLYING (armed + throttle > threshold): Full sensor fusion active =====
             
-            // Convert body-frame accel to world-frame vertical (remove gravity + tilt)
+            // Convert body-frame accel to world-frame vertical
             float pitch_rad = current_pitch * DEG_TO_RAD;
             float roll_rad = current_roll * DEG_TO_RAD;
             
-            float a_z_world = accel_x * sin(pitch_rad)
-                            - accel_y * sin(roll_rad) * cos(pitch_rad)
-                            + accel_z * cos(roll_rad) * cos(pitch_rad)
-                            - 1.0f  // Remove gravity (1g)
-                            - accel_z_bias;  // Remove learned bias
+            // Project accel to world Z-axis
+            float a_z_raw = accel_x * sin(pitch_rad)
+                          - accel_y * sin(roll_rad) * cos(pitch_rad)
+                          + accel_z * cos(roll_rad) * cos(pitch_rad);
             
-            // Clamp to prevent spikes during IMU glitches (±3g max)
-            a_z_world = constrain(a_z_world * 9.81f, -3.0f * 9.81f, 3.0f * 9.81f);
+            // Remove gravity (1g) and learned bias, clamp in g units, then convert to m/s²
+            float a_z_world = a_z_raw - 1.0f - accel_z_bias;  // Remove gravity + bias
+            a_z_world = constrain(a_z_world, -3.0f, 3.0f);    // Clamp to ±3g
+            a_z_world *= 9.81f;                                // Convert g → m/s²
             
-            // PREDICT: Integrate accel (this is the PRIMARY estimate in flight)
+            // PREDICT: Integrate accel (PRIMARY estimate in flight ONLY)
             vertical_velocity += a_z_world * CONTROL_LOOP_DT;  // v += a*dt
-            
-            // Clamp unrealistic velocities (prevents runaway integration)
-            // Max ±10 m/s @ low throttle (safety check for estimator bugs)
-            if (low_throttle) {
-                vertical_velocity = constrain(vertical_velocity, -10.0f, 10.0f);
-            }
-            
             altitude_fused += vertical_velocity * CONTROL_LOOP_DT;  // h += v*dt
+            
+            // Velocity damping: kills residual bias energy without affecting real motion
+            // 0.999^100 = 0.905 over 1 second → very weak, only removes DC drift
+            vertical_velocity *= 0.999f;
+            
+            // Safety clamp for velocity (catch estimator bugs)
+            vertical_velocity = constrain(vertical_velocity, -30.0f, 30.0f);
         }
     }
     
@@ -186,34 +198,37 @@ void controlLoop() {
         last_baro_update = micros();
         barometer.update();
         
-        // CORRECT: Baro drift correction (adaptive trust based on state)
+        // CORRECT: Baro drift correction using altitude error feedback
         if (altitude_zeroed) {
             float baro_altitude = barometer.getAltitude() - altitude_zero;  // Relative AGL
             
-            // Apply slow bias correction for thermal drift
+            // Apply thermal drift bias correction
             float baro_corrected = baro_altitude + baro_bias;
             
+            // Initialize last_baro_altitude on first update after ARM (clean sentinel)
+            if (!baro_initialized) {
+                last_baro_altitude = baro_corrected;  // Prevent velocity spike
+                baro_initialized = true;
+            }
+            
+            // Compute altitude error (baro is reference - correct sign for negative feedback)
+            float altitude_error = baro_corrected - altitude_fused;
+            
             // Learn baro bias VERY slowly (removes thermal creep)
-            float altitude_error = altitude_fused - baro_corrected;
             baro_bias += BIAS_LEARN_RATE * altitude_error;
             
-            // State-aware correction: stronger when stationary, weaker in flight
+            // State-aware correction
             bool is_disarmed = !isArmed();
-            bool low_throttle = (motor_fl == MOTOR_MIN && motor_fr == MOTOR_MIN);
-            bool stable_orientation = (fabs(current_roll) < 10.0f && fabs(current_pitch) < 10.0f);
-            bool is_on_ground = is_disarmed || (low_throttle && stable_orientation);
             
-            if (is_on_ground) {
-                // ON GROUND: Trust baro 100% (no accel integration anyway)
+            if (is_disarmed) {
+                // DISARMED: Trust baro 100% (no accel integration anyway)
                 altitude_fused = baro_corrected;
                 vertical_velocity = 0.0f;  // Velocity is zero on ground
             } else {
-                // IN FLIGHT: Blend accel prediction 98%, baro correction 2%
-                altitude_fused = ACCEL_WEIGHT * altitude_fused + BARO_WEIGHT * baro_corrected;
-                
-                // Correct velocity drift from baro-derived velocity
-                float baro_velocity = (baro_corrected - last_baro_altitude) / 0.1f;  // 10Hz
-                vertical_velocity = ACCEL_WEIGHT * vertical_velocity + BARO_WEIGHT * baro_velocity;
+                // ARMED (IN FLIGHT): Altitude correction only (stable α-filter)
+                // Single integrator: altitude corrected, velocity from accel only
+                // NO velocity correction from position error - creates unstable double integrator!
+                altitude_fused += K_ALT * altitude_error * BARO_DT;      // m/s * 0.1s = m
             }
             
             last_baro_altitude = baro_corrected;
@@ -236,20 +251,29 @@ void controlLoop() {
     }
     
     // Calculate desired angles from RC input (in degrees)
-    // Max bank angle = 45 degrees
-    float desired_roll = rc_roll_input * 45.0f;
-    float desired_pitch = rc_pitch_input * 45.0f;
+    // Max bank angle = 20 degrees (conservative for first hover)
+    float desired_roll = rc_roll_input * 20.0f;
+    float desired_pitch = rc_pitch_input * 20.0f;
     
     // Yaw rate control (degrees per second)
     // Max yaw rate = 180 deg/s
     float desired_yaw_rate = rc_yaw_input * 180.0f;
     
-    // Compute PID corrections using actual AHRS data
-    float roll_correction = pidCompute(&pid_roll, desired_roll, current_roll, CONTROL_LOOP_DT);
-    float pitch_correction = pidCompute(&pid_pitch, desired_pitch, current_pitch, CONTROL_LOOP_DT);
-    float yaw_correction = pidCompute(&pid_yaw, desired_yaw_rate, 0.0f, CONTROL_LOOP_DT);  // Yaw rate control
+    // Determine flying state (armed + throttle above idle + margin)
+    // Prevents integral windup and ensures proper bias
+    bool flying = isArmed() && (rc_throttle_input > 0.15f);  // 15% threshold
+    
+    // Compute PID corrections using actual AHRS data with gyro rates
+    // D-term now uses gyro rate (deg/s), not error derivative
+    float roll_correction = pidCompute(&pid_roll, desired_roll, current_roll, 
+                                       CONTROL_LOOP_DT, flying, gyro_roll_rate);
+    float pitch_correction = pidCompute(&pid_pitch, desired_pitch, current_pitch, 
+                                        CONTROL_LOOP_DT, flying, gyro_pitch_rate);
+    float yaw_correction = pidCompute(&pid_yaw, desired_yaw_rate, 0.0f, 
+                                      CONTROL_LOOP_DT, flying, gyro_yaw_rate);
     
     // Motor mixer (X-configuration quadcopter)
+    // PID outputs already limited by PID_ROLL_MAX/PITCH_MAX/YAW_MAX
     motorMixer(rc_throttle_input, roll_correction, pitch_correction, yaw_correction);
     
     // Track loop timing
@@ -330,7 +354,31 @@ void printStatus() {
     // Show pressure
     DEBUG_SERIAL.print("P:");
     DEBUG_SERIAL.print(pressure, 1);
-    DEBUG_SERIAL.print("hPa");
+    DEBUG_SERIAL.print("hPa | ");
+    
+    // Show motor outputs (CRITICAL for ESC debugging)
+    DEBUG_SERIAL.print("M:");
+    DEBUG_SERIAL.print(motor_fl);
+    DEBUG_SERIAL.print(",");
+    DEBUG_SERIAL.print(motor_fr);
+    DEBUG_SERIAL.print(",");
+    DEBUG_SERIAL.print(motor_rr);
+    DEBUG_SERIAL.print(",");
+    DEBUG_SERIAL.print(motor_rl);
+    
+    // Detailed diagnostics every 1 second (100 loops @ 100Hz)
+    static uint8_t detail_counter = 0;
+    if (++detail_counter >= 10) {
+        detail_counter = 0;
+        DEBUG_SERIAL.print(" | THR:");
+        DEBUG_SERIAL.print(rc_throttle_input, 3);
+        DEBUG_SERIAL.print(" RPID:");
+        DEBUG_SERIAL.print(pid_roll.lastOutput, 1);
+        DEBUG_SERIAL.print(" PPID:");
+        DEBUG_SERIAL.print(pid_pitch.lastOutput, 1);
+        DEBUG_SERIAL.print(" YPID:");
+        DEBUG_SERIAL.print(pid_yaw.lastOutput, 1);
+    }
     
     // CPU usage (updated every 100 loops = 1 second @ 100Hz)
     if (loop_count >= 100) {
@@ -358,4 +406,8 @@ void printStatus() {
     loop_total_time += loop_time;
     loop_count++;
     if (loop_time > loop_max_time) loop_max_time = loop_time;
+}
+
+float getFusedAltitude() {
+    return altitude_fused;
 }

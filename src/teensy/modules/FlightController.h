@@ -27,4 +27,7 @@ void checkRCTimeouts();
 // Print one-line status
 void printStatus();
 
+// Get current fused altitude (AGL - Above Ground Level)
+float getFusedAltitude();
+
 #endif // FLIGHT_CONTROLLER_H

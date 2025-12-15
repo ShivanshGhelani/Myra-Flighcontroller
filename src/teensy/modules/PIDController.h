@@ -15,6 +15,7 @@ struct PIDController {
     float integral;             // Integral accumulator
     float prev_error;           // Previous error for derivative
     float output;               // PID output
+    float lastOutput;           // Last output (for diagnostics)
     float max_output;           // Output saturation limit
     float max_integral;         // Integral windup limit
 };
@@ -28,7 +29,10 @@ extern PIDController pid_yaw;
 void setupPID();
 
 // Compute PID output
-float pidCompute(PIDController* pid, float setpoint, float measured, float dt);
+// gyro_rate: Angular velocity for D-on-measurement (deg/s)
+//            Real FCs use D-on-gyro, NOT D-on-error
+float pidCompute(PIDController* pid, float setpoint, float measured, 
+                 float dt, bool flying, float gyro_rate);
 
 // Reset PID controller
 void pidReset(PIDController* pid);

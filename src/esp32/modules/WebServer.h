@@ -8,6 +8,7 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <DNSServer.h>
 #include <ESPAsyncWebServer.h>
 #include "Config.h"
 
@@ -16,6 +17,9 @@ extern PIDParams currentPID;
 
 // Initialize web server and WiFi AP
 void setupWebServer();
+
+// Process DNS requests (call in loop)
+void handleWebServer();
 
 // Get HTML page content
 String getHTMLPage();

@@ -11,8 +11,8 @@
 #include <Wire.h>
 #include "ICM_20948.h"  // SparkFun DMP library
 
-// Configuration
-#define AHRS_SAMPLE_RATE    200.0f     // Hz (DMP hardware rate)
+// Configuration (Reality: DMP runs ~225Hz, defined in Config.h as DMP_INTERNAL_HZ)
+// This legacy define kept for compatibility, but Config.h is truth source
 
 // DMP sensor instance
 extern ICM_20948_I2C myICM;
@@ -26,6 +26,10 @@ extern float q0, q1, q2, q3;
 
 // Raw accelerometer (for altitude fusion)
 extern float accel_x, accel_y, accel_z;  // in g
+
+// Angular rates (deg/s) - RAW GYRO DATA (NOT differentiated angles!)
+// CRITICAL: D-term MUST use raw gyro, not numerical differentiation
+extern float gyro_roll_rate, gyro_pitch_rate, gyro_yaw_rate;
 
 // Function prototypes
 bool setupAHRS();

@@ -19,6 +19,9 @@ float q0 = 1.0f, q1 = 0.0f, q2 = 0.0f, q3 = 0.0f;
 // Raw accelerometer (for altitude fusion)
 float accel_x = 0.0f, accel_y = 0.0f, accel_z = 0.0f;  // in g
 
+// Raw gyroscope (deg/s) - MUST use raw data for D-term, NOT differentiated angles
+float gyro_roll_rate = 0.0f, gyro_pitch_rate = 0.0f, gyro_yaw_rate = 0.0f;
+
 // Last valid angles for spike detection
 float last_valid_roll = 0.0f, last_valid_pitch = 0.0f, last_valid_yaw = 0.0f;
 bool has_valid_angles = false;
@@ -195,6 +198,19 @@ void updateAHRS() {
         accel_x = (float)data.Raw_Accel.Data.X / 32768.0f;  // Convert to g
         accel_y = (float)data.Raw_Accel.Data.Y / 32768.0f;
         accel_z = (float)data.Raw_Accel.Data.Z / 32768.0f;
+    }
+    
+    // Read RAW GYRO directly from sensor registers (NOT from DMP FIFO)
+    // CRITICAL: D-term MUST use raw angular velocity, not differentiated angles
+    // DMP FIFO doesn't include gyro data, so we read it separately
+    if (myICM.dataReady()) {
+        myICM.getAGMT();  // Read all sensor data (accel, gyro, mag, temp)
+        
+        // Gyro full scale: ±1000 dps (configured in setupAHRS)
+        // ICM library automatically converts to deg/s
+        gyro_roll_rate = myICM.gyrX();   // X-axis gyro (roll rate)
+        gyro_pitch_rate = myICM.gyrY();  // Y-axis gyro (pitch rate)
+        gyro_yaw_rate = myICM.gyrZ();    // Z-axis gyro (yaw rate)
     }
 }
 

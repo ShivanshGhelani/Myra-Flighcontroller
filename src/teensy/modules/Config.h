@@ -11,11 +11,11 @@
 // ============================================================================
 // I2C CONFIGURATION - NEW ARCHITECTURE (DMP Hardware Sensor Fusion)
 // ============================================================================
-// I2C (Wire) - ICM-20948 9DOF IMU @ 0x69 with DMP (200Hz hardware quaternion fusion)
+// I2C (Wire) - ICM-20948 9DOF IMU @ 0x69 with DMP (~225Hz internal, polled @ 100Hz)
 #define I2C_SDA_PIN        18      // GPIO 18 (SDA - default Wire)
 #define I2C_SCL_PIN        19      // GPIO 19 (SCL - default Wire)
 #define ICM_ADDRESS        0x69    // ICM-20948 9DOF IMU address
-#define AHRS_UPDATE_RATE   200     // DMP hardware sensor fusion @ 200Hz
+#define DMP_INTERNAL_HZ    225     // DMP internal fusion rate (~225Hz actual)
 
 // I2C1 (Wire1) - ESP32-S3 telemetry communication
 #define I2C1_SDA_PIN       17      // GPIO 17 (SDA1)
@@ -28,13 +28,15 @@
 #define BARO_ADDRESS       0x77    // MS5611-01BA03 barometer address (GY-63 module)
 
 // I2C Protocol Commands
-#define CMD_GET_PID     0x01    // Request current PID values
-#define CMD_SET_PID     0x02    // Set new PID values
-#define CMD_SAVE_PID    0x03    // Save PID to SD card
-#define CMD_GET_STATUS  0x04    // Request armed/disarmed status
-#define CMD_GET_HEALTH  0x05    // Request system health (IMU, RC status)
-#define CMD_ACK         0xAA    // Acknowledgment byte
-#define CMD_NACK        0x55    // Not acknowledged (armed/busy)
+#define CMD_GET_PID         0x01    // Request current PID values
+#define CMD_SET_PID         0x02    // Set new PID values
+#define CMD_SAVE_PID        0x03    // Save PID to SD card
+#define CMD_GET_STATUS      0x04    // Request armed/disarmed status
+#define CMD_GET_HEALTH      0x05    // Request system health (IMU, RC status)
+#define CMD_GET_SENSORS     0x06    // Request sensor data (GPS, altitude)
+#define CMD_GET_TELEMETRY   0x07    // Request atomic telemetry status (armed, AHRS, RC, GPS)
+#define CMD_ACK             0xAA    // Acknowledgment byte
+#define CMD_NACK            0x55    // Not acknowledged (armed/busy)
 
 // System Health Structure
 struct SystemHealth {
@@ -43,6 +45,32 @@ struct SystemHealth {
     bool armed;        // Flight controller armed
     uint8_t reserved;  // Reserved for future use
 };
+
+// Telemetry Status Structure - Atomic status query (single I2C command)
+struct TelemetryStatus {
+    bool armed;        // Flight controller armed state
+    bool ahrs_ok;      // AHRS/IMU communication OK
+    bool rc_ok;        // RC receiver signal OK
+    bool gps_valid;    // GPS fix valid
+};
+
+// Sensor Data Structure (GPS + Altimeter) - 36 bytes
+struct SensorData {
+    // GPS data
+    bool gps_valid;       // GPS fix valid (1 byte)
+    uint8_t padding1[3];  // Padding for alignment (3 bytes)
+    float latitude;       // Latitude in degrees (4 bytes)
+    float longitude;      // Longitude in degrees (4 bytes)
+    float gps_altitude;   // GPS altitude in meters (MSL) (4 bytes)
+    uint8_t satellites;   // Number of satellites (1 byte)
+    uint8_t padding2[3];  // Padding for alignment (3 bytes)
+    
+    // Barometer data
+    float baro_altitude;  // Barometric altitude in meters (MSL) (4 bytes)
+    float altitude_agl;   // Altitude above ground level in meters (fused estimate) (4 bytes)
+    float temperature;    // Temperature in °C (4 bytes)
+    float pressure;       // Pressure in hPa (4 bytes)
+};  // Total: 36 bytes
 
 // ============================================================================
 // SD CARD CONFIGURATION
@@ -78,8 +106,9 @@ struct SystemHealth {
 // ============================================================================
 // AHRS CONFIGURATION (ICM-20948 9DOF IMU)
 // ============================================================================
-#define AHRS_UPDATE_HZ   100        // AHRS update rate (100Hz)
-#define MADGWICK_BETA    0.3f       // Madgwick filter beta (0.1-0.5)
+// NOTE: DMP runs internally @ ~225Hz, we poll FIFO @ control loop rate (100Hz)
+// Raw gyro read via getAGMT() for D-term (direct register access, no FIFO)
+#define MADGWICK_BETA    0.3f       // Madgwick filter beta (not used with DMP)
 
 // ============================================================================
 // BAROMETER CONFIGURATION (MS5611-01BA03)
@@ -147,41 +176,50 @@ struct SystemHealth {
 #define MOTOR_MAX    2000  // Maximum ESC signal (μs) - full throttle
 #define MOTOR_ARM    1000  // Arming signal for ESCs
 #define MOTOR_FREQ   250   // ESC PWM frequency (Hz)
-
+// DShot Idle Throttle (ESC anti-desync)
+// Prevents motor stalls and desync on BLHeli-S ESCs at zero throttle
+// Applied only when armed - disarmed = true zero
+#define MOTOR_IDLE_THROTTLE 0.05f  // 5% minimum spin when armed
 // ============================================================================
 // PID CONTROLLER GAINS - ROLL
 // ============================================================================
-#define ROLL_KP      1.2f   // Proportional gain (reduced from 1.5)
-#define ROLL_KI      0.00f  // Integral gain (start at zero)
-#define ROLL_KD      0.5f   // Derivative gain (reduced from 0.8)
+// NOTE: Angle mode gains - P on angle error, D on gyro rate
+// Increased to compensate for removed 0.01 scaling
+#define ROLL_KP      4.0f   // Proportional gain (no scaling - direct authority)
+#define ROLL_KI      0.0f   // Integral gain (disabled)
+#define ROLL_KD      0.0f   // Derivative gain (disabled - P-only first)
 
 // ============================================================================
 // PID CONTROLLER GAINS - PITCH
 // ============================================================================
-#define PITCH_KP     1.2f   // Proportional gain (reduced from 1.5)
-#define PITCH_KI     0.00f  // Integral gain (start at zero)
-#define PITCH_KD     0.5f   // Derivative gain (reduced from 0.8)
+#define PITCH_KP     4.0f   // Proportional gain (no scaling - direct authority)
+#define PITCH_KI     0.0f   // Integral gain (disabled)
+#define PITCH_KD     0.0f   // Derivative gain (disabled - P-only first)
 
 // ============================================================================
-// PID CONTROLLER GAINS - YAW
+// PID CONTROLLER GAINS - YAW (Rate-Only Control)
 // ============================================================================
-#define YAW_KP       2.0f   // Proportional gain
-#define YAW_KI       0.1f   // Integral gain
-#define YAW_KD       0.5f   // Derivative gain
+#define YAW_KP       2.0f   // Proportional gain (rate control)
+#define YAW_KI       0.0f   // Integral gain (disabled)
+#define YAW_KD       0.0f   // Derivative gain (disabled)
 
 // ============================================================================
 // PID LIMITS
 // ============================================================================
+// NOTE: Units are in µs (motor PWM units), but PID outputs are dimensionless
+// (kp * degrees). The 0.01 scaling factor in FlightController.cpp converts
+// PID output → motor units. This makes tuning feel "soft" but prevents saturation.
+// Example: 10° error * kp(1.2) * 0.01 = 0.12µs correction (very gentle)
 #define PID_ROLL_MAX    150.0f  // Maximum roll correction (μs) - prevents motor saturation
 #define PID_PITCH_MAX   150.0f  // Maximum pitch correction (μs) - prevents motor saturation
 #define PID_YAW_MAX     100.0f  // Maximum yaw correction (μs)
 #define PID_INTEGRAL_MAX 50.0f  // Maximum integral windup
 
 // ============================================================================
-// CONTROL LOOP TIMING
+// CONTROL LOOP TIMING (Truth Source - No Contradictions)
 // ============================================================================
-#define CONTROL_LOOP_DT  0.01f  // 10ms = 100Hz control rate
-#define CONTROL_LOOP_HZ  100    // Control loop frequency
+#define CONTROL_LOOP_HZ  100                        // Main control loop frequency
+#define CONTROL_LOOP_DT  (1.0f / CONTROL_LOOP_HZ)   // Calculated dt (0.01s = 10ms)
 
 // ============================================================================
 // DEBUG OUTPUT

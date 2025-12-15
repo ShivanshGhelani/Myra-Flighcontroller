@@ -30,6 +30,122 @@ MS5611 barometer(Wire2, 0x77);
 // PID Configuration (needed for SD storage)
 PIDConfig currentPIDConfig;
 
+// I2C1 command buffer
+volatile uint8_t i2cCommand = 0;
+volatile bool i2cCommandReady = false;
+
+// ============================================================================
+// I2C1 SLAVE HANDLERS (ESP32-S3 Communication)
+// ============================================================================
+
+void onI2C1Request() {
+    // ESP32 requests data
+    if (i2cCommand == CMD_GET_PID) {
+        // Send current PID values
+        Wire1.write((uint8_t*)&currentPIDConfig, sizeof(currentPIDConfig));
+    } else if (i2cCommand == CMD_GET_HEALTH) {
+        // Send system health status
+        SystemHealth health;
+        health.ahrs_ok = ahrs_updated;     // AHRS updating (from AHRS module)
+        health.rc_ok = isRCValid();        // RC signal valid
+        health.armed = isArmed();          // Armed state
+        health.reserved = 0;
+        Wire1.write((uint8_t*)&health, sizeof(health));
+    } else if (i2cCommand == CMD_GET_TELEMETRY) {
+        // Send atomic telemetry status (SINGLE SOURCE OF TRUTH)
+        TelemetryStatus telemetry;
+        telemetry.armed = isArmed();       // Armed state
+        telemetry.ahrs_ok = ahrs_updated;  // AHRS updating (from AHRS module)
+        telemetry.rc_ok = isRCValid();     // RC signal valid
+        
+        // Get GPS valid status
+        GPSData gps = getGPSData();
+        telemetry.gps_valid = gps.valid;
+        
+        Wire1.write((uint8_t*)&telemetry, sizeof(telemetry));
+        
+        // Debug log occasionally
+        static unsigned long lastTelemetryLog = 0;
+        if (millis() - lastTelemetryLog >= 5000) {
+            lastTelemetryLog = millis();
+            DEBUG_SERIAL.printf("[I2C1] Sent telemetry: Armed=%d AHRS=%d RC=%d GPS=%d\n",
+                               telemetry.armed, telemetry.ahrs_ok, telemetry.rc_ok, telemetry.gps_valid);
+        }
+    } else if (i2cCommand == CMD_GET_SENSORS) {
+        // Send sensor data (GPS + Barometer)
+        SensorData sensors;
+        
+        // Get GPS data
+        GPSData gps = getGPSData();
+        sensors.gps_valid = gps.valid;
+        sensors.latitude = gps.latitude;
+        sensors.longitude = gps.longitude;
+        sensors.gps_altitude = gps.altitude;
+        sensors.satellites = gps.satellites;
+        
+        // Get barometer data
+        sensors.baro_altitude = barometer.getAltitude();
+        sensors.altitude_agl = getFusedAltitude();  // Height above ground (AGL)
+        sensors.temperature = barometer.getTemperature();
+        sensors.pressure = barometer.getPressure();
+        
+        Wire1.write((uint8_t*)&sensors, sizeof(sensors));
+        
+        // Debug log occasionally
+        static unsigned long lastSensorLog = 0;
+        if (millis() - lastSensorLog >= 5000) {
+            lastSensorLog = millis();
+            DEBUG_SERIAL.printf("[I2C1] Sent sensors: GPS=%d Lat=%.6f Sats=%d Alt=%.1fm Temp=%.1fC\n",
+                               sensors.gps_valid, sensors.latitude, sensors.satellites, 
+                               sensors.baro_altitude, sensors.temperature);
+        }
+    } else if (i2cCommand == CMD_SET_PID) {
+        // Acknowledge PID update
+        Wire1.write(CMD_ACK);
+    } else if (i2cCommand == CMD_SAVE_PID) {
+        // Acknowledge save command
+        Wire1.write(CMD_ACK);
+    }
+}
+
+void onI2C1Receive(int numBytes) {
+    if (numBytes == 0) return;
+    
+    // First byte is always command
+    i2cCommand = Wire1.read();
+    
+    if (i2cCommand == CMD_SET_PID && numBytes == sizeof(PIDConfig) + 1) {
+        // Receive new PID values
+        uint8_t* ptr = (uint8_t*)&currentPIDConfig;
+        for (size_t i = 0; i < sizeof(PIDConfig); i++) {
+            if (Wire1.available()) {
+                ptr[i] = Wire1.read();
+            }
+        }
+        
+        // Apply to PID controllers immediately
+        pid_roll.kp = currentPIDConfig.pitch_roll_kp;
+        pid_roll.ki = currentPIDConfig.pitch_roll_ki;
+        pid_roll.kd = currentPIDConfig.pitch_roll_kd;
+        pid_pitch.kp = currentPIDConfig.pitch_roll_kp;
+        pid_pitch.ki = currentPIDConfig.pitch_roll_ki;
+        pid_pitch.kd = currentPIDConfig.pitch_roll_kd;
+        pid_yaw.kp = currentPIDConfig.yaw_kp;
+        pid_yaw.ki = currentPIDConfig.yaw_ki;
+        pid_yaw.kd = currentPIDConfig.yaw_kd;
+        
+        i2cCommandReady = true;
+    } else if (i2cCommand == CMD_SAVE_PID) {
+        // Save PID to SD card
+        i2cCommandReady = true;
+    }
+    
+    // Clear any remaining bytes
+    while (Wire1.available()) {
+        Wire1.read();
+    }
+}
+
 // ============================================================================
 // TIMING VARIABLES
 // ============================================================================
@@ -54,10 +170,13 @@ void setup() {
     // Initialize I2C buses FIRST (before any sensors)
     Wire.begin();        // Wire for ICM-20948 (SDA=18, SCL=19)
     Wire.setClock(400000);  // 400kHz - MAX speed for DMP @ 200Hz (CRITICAL!)
+    Wire1.begin(I2C1_ESP32_ADDRESS);  // Wire1 as SLAVE for ESP32 (SDA=17, SCL=16)
+    Wire1.onRequest(onI2C1Request);
+    Wire1.onReceive(onI2C1Receive);
     Wire2.begin();       // Wire2 for MS5611 (SDA=25, SCL=24)
     Wire2.setClock(100000); // 100kHz - barometer not critical, saves CPU
     delay(100);  // Allow I2C buses to stabilize
-    DEBUG_SERIAL.println("✓ I2C buses initialized (Wire @ 400kHz, Wire2 @ 100kHz)");
+    DEBUG_SERIAL.println("✓ I2C buses initialized (Wire @ 400kHz, Wire1 @ slave 0x50, Wire2 @ 100kHz)");
     
     // Initialize SD card and load PID config
     if (setupSDCard()) {
