@@ -10,11 +10,112 @@
 #include "modules/WebServer.h"
 #include "modules/LoRa_E32.h"
 
-// LED timing
-unsigned long lastLedToggle = 0;
-bool ledState = false;
-#define LED_ON_TIME  1000   // 1 second ON
-#define LED_OFF_TIME 2000   // 2 seconds OFF
+// RGB LED status indicator (for ESP32-S3 addressable LED)
+#define RGB_LED_PIN 38  // Addressable RGB LED on ESP32-S3
+#define RGB_LED_COUNT 1
+
+// RGB LED states
+enum RGBState {
+    RGB_GREEN,        // IMU OK
+    RGB_RED,          // IMU not OK
+    RGB_BLUE,         // RC not OK (IMU OK)
+    RGB_RED_BLUE_ALT  // Both IMU and RC not OK
+};
+
+RGBState currentRGBState = RGB_RED;  // Start with RED until we know status
+unsigned long lastRGBToggle = 0;
+bool rgbAlternateState = false;
+
+// WS2812B RGB control - conservative timing that should work
+void setRGB(uint8_t r, uint8_t g, uint8_t b) {
+    pinMode(RGB_LED_PIN, OUTPUT);
+    digitalWrite(RGB_LED_PIN, LOW);
+    delayMicroseconds(500);  // Long reset to be sure
+    
+    // Send 24 bits: G, R, B (WS2812B order)
+    uint32_t color = ((uint32_t)g << 16) | ((uint32_t)r << 8) | b;
+    
+    // Use slower but reliable timing
+    noInterrupts();
+    for (int i = 23; i >= 0; i--) {
+        if (color & (1 << i)) {
+            // '1' bit
+            digitalWrite(RGB_LED_PIN, HIGH);
+            delayMicroseconds(1);  // T1H
+            digitalWrite(RGB_LED_PIN, LOW);
+            delayMicroseconds(1);  // T1L
+        } else {
+            // '0' bit
+            digitalWrite(RGB_LED_PIN, HIGH);
+            delayMicroseconds(0);  // T0H (shorter)
+            digitalWrite(RGB_LED_PIN, LOW);
+            delayMicroseconds(1);  // T0L (longer)
+        }
+    }
+    interrupts();
+    
+    // Keep LOW after transmission
+    digitalWrite(RGB_LED_PIN, LOW);
+    delayMicroseconds(500);  // Final reset
+}
+
+void updateRGBLED() {
+    unsigned long now = millis();
+    
+    // Query telemetry to get status
+    TelemetryStatus telemetry;
+    I2CResult result = requestTelemetryStatus(telemetry);
+    
+    // Determine RGB state (don't consider GPS)
+    bool imu_ok = (result == I2C_OK) && telemetry.ahrs_ok;
+    bool rc_ok = (result == I2C_OK) && telemetry.rc_ok;
+    
+    // Debug output occasionally
+    static unsigned long lastDebug = 0;
+    if (now - lastDebug >= 5000) {
+        lastDebug = now;
+        DEBUG_SERIAL.printf("[RGB] I2C=%d IMU=%d RC=%d State=", result, imu_ok, rc_ok);
+        if (!imu_ok && !rc_ok) DEBUG_SERIAL.println("RED-BLUE-ALT");
+        else if (!imu_ok) DEBUG_SERIAL.println("RED");
+        else if (!rc_ok) DEBUG_SERIAL.println("BLUE");
+        else DEBUG_SERIAL.println("GREEN");
+    }
+    
+    if (!imu_ok && !rc_ok) {
+        currentRGBState = RGB_RED_BLUE_ALT;
+    } else if (!imu_ok) {
+        currentRGBState = RGB_RED;
+    } else if (!rc_ok) {
+        currentRGBState = RGB_BLUE;
+    } else {
+        currentRGBState = RGB_GREEN;
+    }
+    
+    // Update LED based on state
+    switch (currentRGBState) {
+        case RGB_GREEN:
+            setRGB(0, 20, 0);  // Green (low brightness)
+            break;
+        case RGB_RED:
+            setRGB(20, 0, 0);  // Red
+            break;
+        case RGB_BLUE:
+            setRGB(0, 0, 20);  // Blue
+            break;
+        case RGB_RED_BLUE_ALT:
+            // Fast alternating red-blue (200ms each)
+            if (now - lastRGBToggle >= 200) {
+                lastRGBToggle = now;
+                rgbAlternateState = !rgbAlternateState;
+                if (rgbAlternateState) {
+                    setRGB(20, 0, 0);  // Red
+                } else {
+                    setRGB(0, 0, 20);  // Blue
+                }
+            }
+            break;
+    }
+}
 
 // Telemetry timing
 unsigned long lastTelemetry = 0;
@@ -31,9 +132,9 @@ void setup() {
     DEBUG_SERIAL.println("║    LoRa Telemetry: E32 433MHz                                 ║");
     DEBUG_SERIAL.println("╚════════════════════════════════════════════════════════════════╝\n");
     
-    // Initialize LED
-    pinMode(LED_BUILTIN, OUTPUT);
-    digitalWrite(LED_BUILTIN, LOW);
+    // Initialize RGB LED (start with RED until status known)
+    pinMode(RGB_LED_PIN, OUTPUT);
+    setRGB(20, 0, 0);  // Red on boot
     DEBUG_SERIAL.println("[LED] Built-in RGB LED initialized (GPIO 48)");
     
     // Initialize LoRa module
@@ -86,12 +187,14 @@ void setup() {
     delay(3000); // Wait for Teensy to boot and load from SD
     DEBUG_SERIAL.println("\n[Startup] Requesting PID values from Teensy...");
     if (requestPIDValues(currentPID)) {
-        DEBUG_SERIAL.println("  Pitch/Roll Kp: " + String(currentPID.pitch_roll_kp, 2));
-        DEBUG_SERIAL.println("  Pitch/Roll Ki: " + String(currentPID.pitch_roll_ki, 2));
-        DEBUG_SERIAL.println("  Pitch/Roll Kd: " + String(currentPID.pitch_roll_kd, 2));
-        DEBUG_SERIAL.println("  Yaw Kp: " + String(currentPID.yaw_kp, 2));
-        DEBUG_SERIAL.println("  Yaw Ki: " + String(currentPID.yaw_ki, 2));
-        DEBUG_SERIAL.println("  Yaw Kd: " + String(currentPID.yaw_kd, 2));
+        DEBUG_SERIAL.println("  Angle Kp: " + String(currentPID.angle_kp, 2));
+        DEBUG_SERIAL.println("  Angle Ki: " + String(currentPID.angle_ki, 3));
+        DEBUG_SERIAL.println("  Rate R/P Kp: " + String(currentPID.rate_kp_roll_pitch, 3));
+        DEBUG_SERIAL.println("  Rate R/P Ki: " + String(currentPID.rate_ki_roll_pitch, 3));
+        DEBUG_SERIAL.println("  Rate R/P Kd: " + String(currentPID.rate_kd_roll_pitch, 4));
+        DEBUG_SERIAL.println("  Yaw Rate Kp: " + String(currentPID.yaw_rate_kp, 3));
+        DEBUG_SERIAL.println("  Yaw Rate Ki: " + String(currentPID.yaw_rate_ki, 3));
+        DEBUG_SERIAL.println("  Yaw Rate Kd: " + String(currentPID.yaw_rate_kd, 4));
         DEBUG_SERIAL.println("  dt: " + String(currentPID.dt, 3));
     } else {
         DEBUG_SERIAL.println("  Using default values");
@@ -104,21 +207,11 @@ void setup() {
 void loop() {
     unsigned long now = millis();
     
-    // LED Blinking: 1 sec ON, 2 sec OFF (3 sec total period)
-    if (ledState) {
-        // LED is ON
-        if (now - lastLedToggle >= LED_ON_TIME) {
-            digitalWrite(LED_BUILTIN, LOW);
-            ledState = false;
-            lastLedToggle = now;
-        }
-    } else {
-        // LED is OFF
-        if (now - lastLedToggle >= LED_OFF_TIME) {
-            digitalWrite(LED_BUILTIN, HIGH);
-            ledState = true;
-            lastLedToggle = now;
-        }
+    // Update RGB LED status indicator (every 200ms for alternating check)
+    static unsigned long lastRGBUpdate = 0;
+    if (now - lastRGBUpdate >= 200) {
+        lastRGBUpdate = now;
+        updateRGBLED();
     }
     
     // Send telemetry via LoRa at 10Hz (first 10 seconds: text mode for testing)

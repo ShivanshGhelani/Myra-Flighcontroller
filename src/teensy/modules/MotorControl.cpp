@@ -20,7 +20,7 @@ static inline uint32_t usToDuty(uint16_t us) {
 }
 
 void setupMotors() {
-    DEBUG_SERIAL.println("[MOTORS] Initializing PWM outputs...");
+    // DEBUG_SERIAL.println("[MOTORS] Initializing PWM outputs...");
     
     // 12-bit resolution (0-4095)
     analogWriteResolution(12);
@@ -71,10 +71,12 @@ void motorMixer(float throttle, float roll_correction, float pitch_correction, f
         base = MOTOR_IDLE_US + throttle * 700;
     }
     
-    // CRITICAL: Scale corrections by throttle (prevents flip at low throttle)
-    // At low throttle → gentle control
-    // At hover → full authority
-    float authority = constrain(throttle, 0.2f, 1.0f);
+    // CRITICAL FIX #3: DISABLE throttle authority scaling during tuning
+    // Authority scaling masks tuning errors and creates throttle-dependent behavior
+    // Betaflight does NOT scale like this for a reason
+    // Enable ONLY after hover is stable with full authority
+    float authority = 1.0f;  // Full authority at all throttle (for tuning)
+    // float authority = constrain(throttle, 0.2f, 1.0f);  // TODO: Re-enable AFTER tuning
     
     // X-configuration motor mixing:
     // Front Left  (FL): +Roll, +Pitch, -Yaw
@@ -87,11 +89,12 @@ void motorMixer(float throttle, float roll_correction, float pitch_correction, f
     float rr = base + authority * (-roll_correction - pitch_correction - yaw_correction);
     float rl = base + authority * (roll_correction - pitch_correction + yaw_correction);
     
-    // Constrain to valid ESC range (1000-2000µs)
-    motor_fl = constrain((uint16_t)fl, 1000, 2000);
-    motor_fr = constrain((uint16_t)fr, 1000, 2000);
-    motor_rr = constrain((uint16_t)rr, 1000, 2000);
-    motor_rl = constrain((uint16_t)rl, 1000, 2000);
+    // SAFETY: Clamp AFTER mixing to guarantee no motor drops below idle
+    // This prevents torque spikes and flip-on-liftoff
+    motor_fl = constrain((uint16_t)fl, MOTOR_IDLE_US, 2000);
+    motor_fr = constrain((uint16_t)fr, MOTOR_IDLE_US, 2000);
+    motor_rr = constrain((uint16_t)rr, MOTOR_IDLE_US, 2000);
+    motor_rl = constrain((uint16_t)rl, MOTOR_IDLE_US, 2000);
     
     // Send PWM signals to ESCs
     analogWrite(MOTOR_FL_PIN, usToDuty(motor_fl));

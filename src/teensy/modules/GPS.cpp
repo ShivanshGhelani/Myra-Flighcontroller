@@ -21,7 +21,7 @@ GPSData currentGPS = {
 };
 
 void setupGPS() {
-    DEBUG_SERIAL.println("[GPS] Initializing M9N GNSS receiver...");
+    // DEBUG_SERIAL.println("[GPS] Initializing M9N GNSS receiver...");
     
     // Initialize Serial1 for GPS communication
     GPS_SERIAL.begin(GPS_BAUD);

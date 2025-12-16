@@ -101,41 +101,49 @@ struct SensorData {
 };
 
 // ============================================================================
-// PID STRUCTURE (matches Teensy structure)
+// PID STRUCTURE - Cascaded Control (matches Teensy structure)
 // ============================================================================
 struct PIDParams {
-    // Roll & Pitch gains (shared)
-    float pitch_roll_kp;
-    float pitch_roll_ki;
-    float pitch_roll_kd;
+    // Angle loop (outer) - Roll/Pitch only
+    float angle_kp;          // Angle P gain (deg/s per deg)
+    float angle_ki;          // Angle I gain (optional, usually 0)
     
-    // Yaw gains
-    float yaw_kp;
-    float yaw_ki;
-    float yaw_kd;
+    // Rate loop (inner) - Roll/Pitch/Yaw
+    float rate_kp_roll_pitch;   // Rate P gain
+    float rate_ki_roll_pitch;   // Rate I gain
+    float rate_kd_roll_pitch;   // Rate D gain
+    float yaw_rate_kp;          // Yaw rate P gain
+    float yaw_rate_ki;          // Yaw rate I gain
+    float yaw_rate_kd;          // Yaw rate D gain
     
     // Control loop timing
     float dt;  // Delta time in seconds (e.g., 0.01 for 100Hz)
 };
 
-// Default PID values
-#define DEFAULT_PR_KP   1.50f
-#define DEFAULT_PR_KI   0.05f
-#define DEFAULT_PR_KD   0.80f
-#define DEFAULT_YAW_KP  2.00f
-#define DEFAULT_YAW_KI  0.10f
-#define DEFAULT_YAW_KD  0.50f
-#define DEFAULT_DT      0.01f
+// Default PID values - Cascaded Control
+#define DEFAULT_ANGLE_KP           4.0f
+#define DEFAULT_ANGLE_KI           0.0f
+#define DEFAULT_RATE_KP_ROLL_PITCH 0.10f
+#define DEFAULT_RATE_KI_ROLL_PITCH 0.02f
+#define DEFAULT_RATE_KD_ROLL_PITCH 0.003f
+#define DEFAULT_YAW_RATE_KP        0.15f
+#define DEFAULT_YAW_RATE_KI        0.02f
+#define DEFAULT_YAW_RATE_KD        0.0f
+#define DEFAULT_DT                 0.01f
 
 // ============================================================================
-// PID SAFETY LIMITS (CRITICAL - DO NOT REMOVE)
+// PID SAFETY LIMITS - Cascaded Control (CRITICAL - DO NOT REMOVE)
 // ============================================================================
-#define PID_KP_MIN      0.0f
-#define PID_KP_MAX      20.0f
-#define PID_KI_MIN      0.0f
-#define PID_KI_MAX      5.0f
-#define PID_KD_MIN      0.0f
-#define PID_KD_MAX      10.0f
+#define ANGLE_KP_MIN    0.0f
+#define ANGLE_KP_MAX    10.0f
+#define ANGLE_KI_MIN    0.0f
+#define ANGLE_KI_MAX    1.0f
+#define RATE_KP_MIN     0.0f
+#define RATE_KP_MAX     2.0f
+#define RATE_KI_MIN     0.0f
+#define RATE_KI_MAX     0.5f
+#define RATE_KD_MIN     0.0f
+#define RATE_KD_MAX     0.1f
 #define PID_DT_MIN      0.001f  // 1ms minimum (1000Hz max)
 #define PID_DT_MAX      0.05f   // 50ms maximum (20Hz min)
 

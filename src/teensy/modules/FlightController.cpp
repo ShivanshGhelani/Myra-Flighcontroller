@@ -14,6 +14,11 @@ static unsigned long loop_max_time = 0;
 static unsigned long loop_total_time = 0;
 static unsigned int loop_count = 0;
 
+// Filtered gyro rates to match DMP phase delay (critical for stability)
+static float gyro_roll_filtered = 0.0f;
+static float gyro_pitch_filtered = 0.0f;
+static float gyro_yaw_filtered = 0.0f;
+
 // Altitude estimation (complementary filter: accel prediction + baro correction)
 static float altitude_zero = 0.0f;          // Baseline altitude captured at ARM
 static float altitude_fused = 0.0f;         // Fused altitude estimate (m AGL)
@@ -32,18 +37,18 @@ static const float K_ALT = 0.02f;  // Altitude correction gain (m/s per m error)
 static const float K_VEL = 0.1f;   // Velocity correction gain (m/s² per m error)
 
 void setupFlightController() {
-    DEBUG_SERIAL.println("\n[FLIGHT CONTROLLER] Initializing...");
+    // DEBUG_SERIAL.println("\n[FLIGHT CONTROLLER] Initializing...");
     
     // Initialize AHRS (ICM-20948 9DOF with I2C bypass mode)
     if (!setupAHRS()) {
-        DEBUG_SERIAL.println("  ERROR: AHRS initialization failed!");
+        // DEBUG_SERIAL.println("  ERROR: AHRS initialization failed!");
         while(1) delay(10);
     }
-    DEBUG_SERIAL.println("  AHRS: ICM-20948 9DOF OK (Bypass Mode)");
+    // DEBUG_SERIAL.println("  AHRS: ICM-20948 9DOF OK (Bypass Mode)");
     
     // Initialize Barometer (MS5611 on Wire2)
     if (!barometer.begin()) {
-        DEBUG_SERIAL.println("  ERROR: Barometer initialization failed!");
+        // DEBUG_SERIAL.println("  ERROR: Barometer initialization failed!");
         while(1) delay(10);
     }
     
@@ -56,19 +61,19 @@ void setupFlightController() {
     barometer.setTemperatureOffset(-2.0);   // Compensate for self-heating (-2°C)
     barometer.setAltitudeOffset(0.0);       // No static offset - zeroed dynamically
     
-    DEBUG_SERIAL.println("  Barometer: MS5611 OK (Wire2)");
-    
-    DEBUG_SERIAL.print("  Control Rate: ");
-    DEBUG_SERIAL.print(CONTROL_LOOP_HZ);
-    DEBUG_SERIAL.println(" Hz");
-    DEBUG_SERIAL.print("  Delta Time: ");
-    DEBUG_SERIAL.print(CONTROL_LOOP_DT * 1000);
-    DEBUG_SERIAL.println(" ms");
+    // DEBUG_SERIAL.println("  Barometer: MS5611 OK (Wire2)");
+    // 
+    // DEBUG_SERIAL.print("  Control Rate: ");
+    // DEBUG_SERIAL.print(CONTROL_LOOP_HZ);
+    // DEBUG_SERIAL.println(" Hz");
+    // DEBUG_SERIAL.print("  Delta Time: ");
+    // DEBUG_SERIAL.print(CONTROL_LOOP_DT * 1000);
+    // DEBUG_SERIAL.println(" ms");
     
     // Initialize altitude estimation (sensor fusion)
     // NOTE: Altitude zero is captured at ARM time, not boot time
     // This prevents thermal drift between power-on and flight
-    DEBUG_SERIAL.println("\n[ALTITUDE] Warming up barometer (3s)...");
+    // DEBUG_SERIAL.println("\n[ALTITUDE] Warming up barometer (3s)...");
     delay(3000);  // Let MS5611 stabilize temperature
     
     altitude_zero = 0.0f;
@@ -78,9 +83,9 @@ void setupFlightController() {
     baro_bias = 0.0f;
     altitude_zeroed = false;  // Will be set true when armed
     
-    DEBUG_SERIAL.println("  Altitude will be ZEROED AT ARM (not at boot)");
-    DEBUG_SERIAL.println("  Complementary filter: accel + baro + bias estimator");
-    DEBUG_SERIAL.println("  Status: READY FOR FLIGHT!");
+    // DEBUG_SERIAL.println("  Altitude will be ZEROED AT ARM (not at boot)");
+    // DEBUG_SERIAL.println("  Complementary filter: accel + baro + bias estimator");
+    // DEBUG_SERIAL.println("  Status: READY FOR FLIGHT!");
 }
 
 void controlLoop() {
@@ -118,9 +123,9 @@ void controlLoop() {
         baro_initialized = false;       // Force re-initialization on first baro update
         altitude_zeroed = true;
         
-        DEBUG_SERIAL.print("[ALTITUDE] ZEROED AT ARM: ");
-        DEBUG_SERIAL.print(altitude_zero, 1);
-        DEBUG_SERIAL.println("m ASL → 0.0m AGL");
+        // DEBUG_SERIAL.print("[ALTITUDE] ZEROED AT ARM: ");
+        // DEBUG_SERIAL.print(altitude_zero, 1);
+        // DEBUG_SERIAL.println("m ASL → 0.0m AGL");
     }
     
     was_armed = currently_armed;  // Track state for next loop
@@ -236,6 +241,17 @@ void controlLoop() {
     }
     // Fused altitude available: altitude_fused (m), vertical_velocity (m/s)
     
+    // CONTINUOUS ROLL/PITCH DISPLAY - Always show angles (even when disarmed)
+    static uint32_t lastAnglePrint = 0;
+    if (millis() - lastAnglePrint > 100) {
+        lastAnglePrint = millis();
+        DEBUG_SERIAL.print("\rRoll: ");
+        DEBUG_SERIAL.print(current_roll, 1);
+        DEBUG_SERIAL.print("°  Pitch: ");
+        DEBUG_SERIAL.print(current_pitch, 1);
+        DEBUG_SERIAL.print("°  ");
+    }
+    
     // Safety check: Stop motors if not armed or RC invalid
     if (!isArmed() || !isRCValid()) {
         stopAllMotors();
@@ -250,27 +266,55 @@ void controlLoop() {
         return;
     }
     
-    // Calculate desired angles from RC input (in degrees)
-    // Max bank angle = 20 degrees (conservative for first hover)
-    float desired_roll = rc_roll_input * 20.0f;
-    float desired_pitch = rc_pitch_input * 20.0f;
+    // ============================================================================
+    // CASCADED PID CONTROL - Industry Standard Architecture
+    // ============================================================================
     
-    // Yaw rate control (degrees per second)
-    // Max yaw rate = 180 deg/s
-    float desired_yaw_rate = rc_yaw_input * 180.0f;
+    // CRITICAL FIX #1: Filter raw gyro rates to match DMP phase delay
+    // DMP angles are internally filtered → phase delay vs raw gyro
+    // 30-40 Hz LPF matches DMP latency, prevents lean/drift
+    gyro_roll_filtered = gyro_roll_filtered * 0.7f + gyro_roll_rate * 0.3f;
+    gyro_pitch_filtered = gyro_pitch_filtered * 0.7f + gyro_pitch_rate * 0.3f;
+    gyro_yaw_filtered = gyro_yaw_filtered * 0.7f + gyro_yaw_rate * 0.3f;
     
-    // Determine flying state (armed + throttle above idle + margin)
-    // Prevents integral windup and ensures proper bias
-    bool flying = isArmed() && (rc_throttle_input > 0.15f);  // 15% threshold
+    // Step 1: RC → desired angle
+    float desired_roll_angle = rc_roll_input * MAX_ANGLE;   // ±20°
+    float desired_pitch_angle = rc_pitch_input * MAX_ANGLE; // ±20°
     
-    // Compute PID corrections using actual AHRS data with gyro rates
-    // D-term now uses gyro rate (deg/s), not error derivative
-    float roll_correction = pidCompute(&pid_roll, desired_roll, current_roll, 
-                                       CONTROL_LOOP_DT, flying, gyro_roll_rate);
-    float pitch_correction = pidCompute(&pid_pitch, desired_pitch, current_pitch, 
-                                        CONTROL_LOOP_DT, flying, gyro_pitch_rate);
-    float yaw_correction = pidCompute(&pid_yaw, desired_yaw_rate, 0.0f, 
-                                      CONTROL_LOOP_DT, flying, gyro_yaw_rate);
+    // Step 2: ANGLE LOOP (outer) → desired rate
+    // Simple P control converts angle error to rate setpoint
+    float roll_angle_error = desired_roll_angle - current_roll;
+    float pitch_angle_error = desired_pitch_angle - current_pitch;
+    
+    // CRITICAL FIX #2: Angle deadband to eliminate sensor noise micro-corrections
+    // Without this, quad never stops correcting → constant drift
+    if (fabs(roll_angle_error) < 0.5f) roll_angle_error = 0.0f;
+    if (fabs(pitch_angle_error) < 0.5f) pitch_angle_error = 0.0f;
+    
+    float desired_roll_rate = angle_loop_kp * roll_angle_error;
+    float desired_pitch_rate = angle_loop_kp * pitch_angle_error;
+    
+    // Constrain desired rates to prevent excessive rotation
+    desired_roll_rate = constrain(desired_roll_rate, -MAX_RATE, MAX_RATE);
+    desired_pitch_rate = constrain(desired_pitch_rate, -MAX_RATE, MAX_RATE);
+    
+    // Yaw stays rate-only (direct RC → rate)
+    float desired_yaw_rate = rc_yaw_input * 180.0f;  // ±180 deg/s
+    
+    // CRITICAL FIX #5: Lower flying detection threshold
+    // Was 0.15 (15%) → caused integral disabled too long at liftoff
+    // Now 0.08 (8%) → enables integral earlier for better liftoff stability
+    bool flying = isArmed() && (rc_throttle_input > 0.08f);
+    
+    // Step 3: RATE LOOP (inner) → motor torque
+    // Full PID on rate error (this is what stabilizes the quad)
+    // Uses FILTERED gyro rates to match DMP phase (critical!)
+    float roll_correction = pidCompute(&pid_roll_rate, desired_roll_rate, gyro_roll_filtered, 
+                                       CONTROL_LOOP_DT, flying);
+    float pitch_correction = pidCompute(&pid_pitch_rate, desired_pitch_rate, gyro_pitch_filtered, 
+                                        CONTROL_LOOP_DT, flying);
+    float yaw_correction = pidCompute(&pid_yaw_rate, desired_yaw_rate, gyro_yaw_filtered, 
+                                      CONTROL_LOOP_DT, flying);
     
     // Motor mixer (X-configuration quadcopter)
     // PID outputs already limited by PID_ROLL_MAX/PITCH_MAX/YAW_MAX
@@ -289,6 +333,8 @@ void checkRCTimeouts() {
 }
 
 void printStatus() {
+    return;  // DISABLED - Only PID diagnostics enabled
+    
     // Get current AHRS angles from global variables
     float roll = ahrs_roll;
     float pitch = ahrs_pitch;
@@ -373,11 +419,11 @@ void printStatus() {
         DEBUG_SERIAL.print(" | THR:");
         DEBUG_SERIAL.print(rc_throttle_input, 3);
         DEBUG_SERIAL.print(" RPID:");
-        DEBUG_SERIAL.print(pid_roll.lastOutput, 1);
+        DEBUG_SERIAL.print(pid_roll_rate.lastOutput, 1);
         DEBUG_SERIAL.print(" PPID:");
-        DEBUG_SERIAL.print(pid_pitch.lastOutput, 1);
+        DEBUG_SERIAL.print(pid_pitch_rate.lastOutput, 1);
         DEBUG_SERIAL.print(" YPID:");
-        DEBUG_SERIAL.print(pid_yaw.lastOutput, 1);
+        DEBUG_SERIAL.print(pid_yaw_rate.lastOutput, 1);
     }
     
     // CPU usage (updated every 100 loops = 1 second @ 100Hz)

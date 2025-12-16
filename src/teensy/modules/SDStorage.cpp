@@ -6,14 +6,14 @@
 #include "SDStorage.h"
 
 bool setupSDCard() {
-    DEBUG_SERIAL.println("[SD] Initializing SD card...");
+    // DEBUG_SERIAL.println("[SD] Initializing SD card...");
     
     if (!SD.begin(SD_CS_PIN)) {
-        DEBUG_SERIAL.println("  ERROR: SD card initialization failed!");
+        // DEBUG_SERIAL.println("  ERROR: SD card initialization failed!");
         return false;
     }
     
-    DEBUG_SERIAL.println("  Status: OK");
+    // DEBUG_SERIAL.println("  Status: OK");
     
     return true;
 }
@@ -22,14 +22,16 @@ bool loadPIDConfig(PIDConfig& config) {
     File file = SD.open(PID_CONFIG_FILE, FILE_READ);
     
     if (!file) {
-        DEBUG_SERIAL.println("[SD] No PID config file found, using defaults");
-        // Set default values
-        config.pitch_roll_kp = ROLL_KP;
-        config.pitch_roll_ki = ROLL_KI;
-        config.pitch_roll_kd = ROLL_KD;
-        config.yaw_kp = YAW_KP;
-        config.yaw_ki = YAW_KI;
-        config.yaw_kd = YAW_KD;
+        // DEBUG_SERIAL.println("[SD] No PID config file found, using defaults");
+        // Set default cascaded control values
+        config.angle_kp = ANGLE_KP;
+        config.angle_ki = ANGLE_KI;
+        config.rate_kp_roll_pitch = RATE_KP_ROLL_PITCH;
+        config.rate_ki_roll_pitch = RATE_KI_ROLL_PITCH;
+        config.rate_kd_roll_pitch = RATE_KD_ROLL_PITCH;
+        config.yaw_rate_kp = YAW_RATE_KP;
+        config.yaw_rate_ki = YAW_RATE_KI;
+        config.yaw_rate_kd = YAW_RATE_KD;
         config.dt = CONTROL_LOOP_DT;
         return false;
     }
@@ -39,24 +41,28 @@ bool loadPIDConfig(PIDConfig& config) {
     file.close();
     
     if (bytesRead != sizeof(PIDConfig)) {
-        DEBUG_SERIAL.println("[SD] Error reading PID config, using defaults");
-        config.pitch_roll_kp = ROLL_KP;
-        config.pitch_roll_ki = ROLL_KI;
-        config.pitch_roll_kd = ROLL_KD;
-        config.yaw_kp = YAW_KP;
-        config.yaw_ki = YAW_KI;
-        config.yaw_kd = YAW_KD;
+        // DEBUG_SERIAL.println("[SD] Error reading PID config, using defaults");
+        config.angle_kp = ANGLE_KP;
+        config.angle_ki = ANGLE_KI;
+        config.rate_kp_roll_pitch = RATE_KP_ROLL_PITCH;
+        config.rate_ki_roll_pitch = RATE_KI_ROLL_PITCH;
+        config.rate_kd_roll_pitch = RATE_KD_ROLL_PITCH;
+        config.yaw_rate_kp = YAW_RATE_KP;
+        config.yaw_rate_ki = YAW_RATE_KI;
+        config.yaw_rate_kd = YAW_RATE_KD;
         config.dt = CONTROL_LOOP_DT;
         return false;
     }
     
-    DEBUG_SERIAL.println("[SD] PID config loaded from SD card:");
-    DEBUG_SERIAL.print("  Pitch/Roll Kp: "); DEBUG_SERIAL.println(config.pitch_roll_kp, 2);
-    DEBUG_SERIAL.print("  Pitch/Roll Ki: "); DEBUG_SERIAL.println(config.pitch_roll_ki, 2);
-    DEBUG_SERIAL.print("  Pitch/Roll Kd: "); DEBUG_SERIAL.println(config.pitch_roll_kd, 2);
-    DEBUG_SERIAL.print("  Yaw Kp: "); DEBUG_SERIAL.println(config.yaw_kp, 2);
-    DEBUG_SERIAL.print("  Yaw Ki: "); DEBUG_SERIAL.println(config.yaw_ki, 2);
-    DEBUG_SERIAL.print("  Yaw Kd: "); DEBUG_SERIAL.println(config.yaw_kd, 2);
+    DEBUG_SERIAL.println("[SD] PID config loaded (cascaded control):");
+    DEBUG_SERIAL.print("  Angle Kp: "); DEBUG_SERIAL.println(config.angle_kp, 2);
+    DEBUG_SERIAL.print("  Angle Ki: "); DEBUG_SERIAL.println(config.angle_ki, 2);
+    DEBUG_SERIAL.print("  Rate R/P Kp: "); DEBUG_SERIAL.println(config.rate_kp_roll_pitch, 3);
+    DEBUG_SERIAL.print("  Rate R/P Ki: "); DEBUG_SERIAL.println(config.rate_ki_roll_pitch, 3);
+    DEBUG_SERIAL.print("  Rate R/P Kd: "); DEBUG_SERIAL.println(config.rate_kd_roll_pitch, 4);
+    DEBUG_SERIAL.print("  Yaw Rate Kp: "); DEBUG_SERIAL.println(config.yaw_rate_kp, 3);
+    DEBUG_SERIAL.print("  Yaw Rate Ki: "); DEBUG_SERIAL.println(config.yaw_rate_ki, 3);
+    DEBUG_SERIAL.print("  Yaw Rate Kd: "); DEBUG_SERIAL.println(config.yaw_rate_kd, 4);
     DEBUG_SERIAL.print("  dt: "); DEBUG_SERIAL.println(config.dt, 3);
     
     return true;

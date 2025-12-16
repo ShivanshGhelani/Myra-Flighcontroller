@@ -64,13 +64,7 @@ void onI2C1Request() {
         
         Wire1.write((uint8_t*)&telemetry, sizeof(telemetry));
         
-        // Debug log occasionally
-        static unsigned long lastTelemetryLog = 0;
-        if (millis() - lastTelemetryLog >= 5000) {
-            lastTelemetryLog = millis();
-            DEBUG_SERIAL.printf("[I2C1] Sent telemetry: Armed=%d AHRS=%d RC=%d GPS=%d\n",
-                               telemetry.armed, telemetry.ahrs_ok, telemetry.rc_ok, telemetry.gps_valid);
-        }
+        // Debug log disabled
     } else if (i2cCommand == CMD_GET_SENSORS) {
         // Send sensor data (GPS + Barometer)
         SensorData sensors;
@@ -91,14 +85,7 @@ void onI2C1Request() {
         
         Wire1.write((uint8_t*)&sensors, sizeof(sensors));
         
-        // Debug log occasionally
-        static unsigned long lastSensorLog = 0;
-        if (millis() - lastSensorLog >= 5000) {
-            lastSensorLog = millis();
-            DEBUG_SERIAL.printf("[I2C1] Sent sensors: GPS=%d Lat=%.6f Sats=%d Alt=%.1fm Temp=%.1fC\n",
-                               sensors.gps_valid, sensors.latitude, sensors.satellites, 
-                               sensors.baro_altitude, sensors.temperature);
-        }
+        // Debug log disabled
     } else if (i2cCommand == CMD_SET_PID) {
         // Acknowledge PID update
         Wire1.write(CMD_ACK);
@@ -123,16 +110,31 @@ void onI2C1Receive(int numBytes) {
             }
         }
         
-        // Apply to PID controllers immediately
-        pid_roll.kp = currentPIDConfig.pitch_roll_kp;
-        pid_roll.ki = currentPIDConfig.pitch_roll_ki;
-        pid_roll.kd = currentPIDConfig.pitch_roll_kd;
-        pid_pitch.kp = currentPIDConfig.pitch_roll_kp;
-        pid_pitch.ki = currentPIDConfig.pitch_roll_ki;
-        pid_pitch.kd = currentPIDConfig.pitch_roll_kd;
-        pid_yaw.kp = currentPIDConfig.yaw_kp;
-        pid_yaw.ki = currentPIDConfig.yaw_ki;
-        pid_yaw.kd = currentPIDConfig.yaw_kd;
+        // Apply cascaded PID gains with SAFETY CONSTRAINTS
+        // Angle loop parameters (stored in FlightController globals)
+        extern float angle_loop_kp;
+        extern float angle_loop_ki;
+        angle_loop_kp = constrain(currentPIDConfig.angle_kp, 0.0f, 10.0f);
+        angle_loop_ki = constrain(currentPIDConfig.angle_ki, 0.0f, 1.0f);
+        
+        // Rate loop parameters (inner loop PID controllers)
+        pid_roll_rate.kp = constrain(currentPIDConfig.rate_kp_roll_pitch, 0.0f, 2.0f);
+        pid_roll_rate.ki = constrain(currentPIDConfig.rate_ki_roll_pitch, 0.0f, 0.5f);
+        pid_roll_rate.kd = constrain(currentPIDConfig.rate_kd_roll_pitch, 0.0f, 0.1f);
+        pid_pitch_rate.kp = constrain(currentPIDConfig.rate_kp_roll_pitch, 0.0f, 2.0f);
+        pid_pitch_rate.ki = constrain(currentPIDConfig.rate_ki_roll_pitch, 0.0f, 0.5f);
+        pid_pitch_rate.kd = constrain(currentPIDConfig.rate_kd_roll_pitch, 0.0f, 0.1f);
+        pid_yaw_rate.kp = constrain(currentPIDConfig.yaw_rate_kp, 0.0f, 2.0f);
+        pid_yaw_rate.ki = constrain(currentPIDConfig.yaw_rate_ki, 0.0f, 0.5f);
+        pid_yaw_rate.kd = constrain(currentPIDConfig.yaw_rate_kd, 0.0f, 0.1f);
+        
+        // Print PID values being applied
+        DEBUG_SERIAL.println("[I2C] ✓ NEW PID VALUES APPLIED:");
+        DEBUG_SERIAL.printf("  Angle: Kp=%.2f Ki=%.3f\n", angle_loop_kp, angle_loop_ki);
+        DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                           pid_roll_rate.kp, pid_roll_rate.ki, pid_roll_rate.kd);
+        DEBUG_SERIAL.printf("  Rate Yaw: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                           pid_yaw_rate.kp, pid_yaw_rate.ki, pid_yaw_rate.kd);
         
         i2cCommandReady = true;
     } else if (i2cCommand == CMD_SAVE_PID) {
@@ -143,6 +145,56 @@ void onI2C1Receive(int numBytes) {
     // Clear any remaining bytes
     while (Wire1.available()) {
         Wire1.read();
+    }
+}
+
+// ============================================================================
+// LED STATUS INDICATOR
+// ============================================================================
+enum LEDState {
+    LED_FAST_BLINK,    // Fast blink on boot until data received
+    LED_SOLID,         // Solid ON when all OK (IMU, baro, RC)
+    LED_SLOW_BLINK     // Slow blink when RC not OK
+};
+
+LEDState ledState = LED_FAST_BLINK;
+unsigned long ledLastToggle = 0;
+bool ledOn = false;
+bool systemDataReceived = false;  // Track if we've received initial sensor data
+
+void updateLED() {
+    unsigned long now = millis();
+    
+    // Determine LED state based on system health
+    // After boot (systemDataReceived=true), check RC status only
+    if (!systemDataReceived) {
+        ledState = LED_FAST_BLINK;  // Boot/initialization
+    } else if (!isRCValid()) {
+        ledState = LED_SLOW_BLINK;  // RC not connected
+    } else {
+        ledState = LED_SOLID;  // All systems OK
+    }
+    
+    // Update LED based on state
+    switch (ledState) {
+        case LED_FAST_BLINK:
+            if (now - ledLastToggle >= 100) {  // 100ms = fast blink
+                ledLastToggle = now;
+                ledOn = !ledOn;
+                digitalWrite(LED_BUILTIN, ledOn ? HIGH : LOW);
+            }
+            break;
+        case LED_SLOW_BLINK:
+            if (now - ledLastToggle >= 500) {  // 500ms = slow blink
+                ledLastToggle = now;
+                ledOn = !ledOn;
+                digitalWrite(LED_BUILTIN, ledOn ? HIGH : LOW);
+            }
+            break;
+        case LED_SOLID:
+            digitalWrite(LED_BUILTIN, HIGH);
+            ledOn = true;
+            break;
     }
 }
 
@@ -158,14 +210,18 @@ const uint32_t controlLoopInterval = 10000; // 100Hz = 10ms = 10000μs
 // ============================================================================
 
 void setup() {
+    // Initialize builtin LED for status indication
+    pinMode(LED_BUILTIN, OUTPUT);
+    digitalWrite(LED_BUILTIN, LOW);
+    
     // Initialize USB Serial for debugging
     DEBUG_SERIAL.begin(DEBUG_BAUD);
     delay(2000); // Wait for USB to stabilize
     
-    DEBUG_SERIAL.println("\n╔════════════════════════════════════════════════════════════════╗");
-    DEBUG_SERIAL.println("║         Teensy 4.1 - Flight Controller (Fusion V2)           ║");
-    DEBUG_SERIAL.println("║    9DOF AHRS + Baro + GPS + RC + PID @ 100Hz                 ║");
-    DEBUG_SERIAL.println("╚════════════════════════════════════════════════════════════════╝\n");
+    // DEBUG_SERIAL.println("\n╔════════════════════════════════════════════════════════════════╗");
+    // DEBUG_SERIAL.println("║         Teensy 4.1 - Flight Controller (Fusion V2)           ║");
+    // DEBUG_SERIAL.println("║    9DOF AHRS + Baro + GPS + RC + PID @ 100Hz                 ║");
+    // DEBUG_SERIAL.println("╚════════════════════════════════════════════════════════════════╝\n");
     
     // Initialize I2C buses FIRST (before any sensors)
     Wire.begin();        // Wire for ICM-20948 (SDA=18, SCL=19)
@@ -176,46 +232,65 @@ void setup() {
     Wire2.begin();       // Wire2 for MS5611 (SDA=25, SCL=24)
     Wire2.setClock(100000); // 100kHz - barometer not critical, saves CPU
     delay(100);  // Allow I2C buses to stabilize
-    DEBUG_SERIAL.println("✓ I2C buses initialized (Wire @ 400kHz, Wire1 @ slave 0x50, Wire2 @ 100kHz)");
+    // DEBUG_SERIAL.println("✓ I2C buses initialized (Wire @ 400kHz, Wire1 @ slave 0x50, Wire2 @ 100kHz)");
     
     // Initialize SD card and load PID config
     if (setupSDCard()) {
         loadPIDConfig(currentPIDConfig);
     } else {
         // Use default values from Config.h
-        currentPIDConfig.pitch_roll_kp = ROLL_KP;
-        currentPIDConfig.pitch_roll_ki = ROLL_KI;
-        currentPIDConfig.pitch_roll_kd = ROLL_KD;
-        currentPIDConfig.yaw_kp = YAW_KP;
-        currentPIDConfig.yaw_ki = YAW_KI;
-        currentPIDConfig.yaw_kd = YAW_KD;
+        currentPIDConfig.angle_kp = ANGLE_KP;
+        currentPIDConfig.angle_ki = ANGLE_KI;
+        currentPIDConfig.rate_kp_roll_pitch = RATE_KP_ROLL_PITCH;
+        currentPIDConfig.rate_ki_roll_pitch = RATE_KI_ROLL_PITCH;
+        currentPIDConfig.rate_kd_roll_pitch = RATE_KD_ROLL_PITCH;
+        currentPIDConfig.yaw_rate_kp = YAW_RATE_KP;
+        currentPIDConfig.yaw_rate_ki = YAW_RATE_KI;
+        currentPIDConfig.yaw_rate_kd = YAW_RATE_KD;
         currentPIDConfig.dt = CONTROL_LOOP_DT;
     }
     
     // Initialize all modules
     setupRC();
-    setupPID();
     setupGPS();     // GPS on Serial5 @ 38400 baud
     setupFlightController();  // This will initialize AHRS and barometer
     
-    // Apply loaded PID config to controllers
-    pid_roll.kp = currentPIDConfig.pitch_roll_kp;
-    pid_roll.ki = currentPIDConfig.pitch_roll_ki;
-    pid_roll.kd = currentPIDConfig.pitch_roll_kd;
-    pid_pitch.kp = currentPIDConfig.pitch_roll_kp;
-    pid_pitch.ki = currentPIDConfig.pitch_roll_ki;
-    pid_pitch.kd = currentPIDConfig.pitch_roll_kd;
-    pid_yaw.kp = currentPIDConfig.yaw_kp;
-    pid_yaw.ki = currentPIDConfig.yaw_ki;
-    pid_yaw.kd = currentPIDConfig.yaw_kd;
+    // Apply loaded PID config to controllers with SAFETY CONSTRAINTS
+    extern float angle_loop_kp;
+    extern float angle_loop_ki;
+    angle_loop_kp = constrain(currentPIDConfig.angle_kp, 0.0f, 10.0f);
+    angle_loop_ki = constrain(currentPIDConfig.angle_ki, 0.0f, 1.0f);
+    
+    pid_roll_rate.kp = constrain(currentPIDConfig.rate_kp_roll_pitch, 0.0f, 2.0f);
+    pid_roll_rate.ki = constrain(currentPIDConfig.rate_ki_roll_pitch, 0.0f, 0.5f);
+    pid_roll_rate.kd = constrain(currentPIDConfig.rate_kd_roll_pitch, 0.0f, 0.1f);
+    pid_pitch_rate.kp = constrain(currentPIDConfig.rate_kp_roll_pitch, 0.0f, 2.0f);
+    pid_pitch_rate.ki = constrain(currentPIDConfig.rate_ki_roll_pitch, 0.0f, 0.5f);
+    pid_pitch_rate.kd = constrain(currentPIDConfig.rate_kd_roll_pitch, 0.0f, 0.1f);
+    pid_yaw_rate.kp = constrain(currentPIDConfig.yaw_rate_kp, 0.0f, 2.0f);
+    pid_yaw_rate.ki = constrain(currentPIDConfig.yaw_rate_ki, 0.0f, 0.5f);
+    pid_yaw_rate.kd = constrain(currentPIDConfig.yaw_rate_kd, 0.0f, 0.1f);
+    
+    // Print ACTUAL PID values being used
+    DEBUG_SERIAL.println("[PID] Cascaded controllers configured:");
+    DEBUG_SERIAL.printf("  Angle loop: Kp=%.2f Ki=%.3f\n", 
+                       currentPIDConfig.angle_kp, currentPIDConfig.angle_ki);
+    DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                       currentPIDConfig.rate_kp_roll_pitch, currentPIDConfig.rate_ki_roll_pitch, currentPIDConfig.rate_kd_roll_pitch);
+    DEBUG_SERIAL.printf("  Rate Yaw: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                       currentPIDConfig.yaw_rate_kp, currentPIDConfig.yaw_rate_ki, currentPIDConfig.yaw_rate_kd);
+    DEBUG_SERIAL.println("  Status: OK");
     
     setupMotors();
     
-    DEBUG_SERIAL.println("\n✓ All systems initialized");
-    DEBUG_SERIAL.println("\n🚁 READY FOR FLIGHT! 🚁");
-    DEBUG_SERIAL.println("\nStatus Format:");
-    DEBUG_SERIAL.println("ARM/DIS | MODE | RC | IMU | MAG | BARO | GPS | R/P/Y | Alt | Temp | Mag");
-    DEBUG_SERIAL.println("========================================================================\n");
+    // Mark that system has received initial data
+    systemDataReceived = true;
+    
+    // DEBUG_SERIAL.println("\n✓ All systems initialized");
+    // DEBUG_SERIAL.println("\n🚁 READY FOR FLIGHT! 🚁");
+    // DEBUG_SERIAL.println("\nStatus Format:");
+    // DEBUG_SERIAL.println("ARM/DIS | MODE | RC | IMU | MAG | BARO | GPS | R/P/Y | Alt | Temp | Mag");
+    // DEBUG_SERIAL.println("========================================================================\n");
 }
 
 // ============================================================================
@@ -225,6 +300,30 @@ void setup() {
 void loop() {
     uint32_t now_us = micros();
     uint32_t now_ms = millis();
+    
+    // Handle I2C commands (non-blocking)
+    if (i2cCommandReady) {
+        i2cCommandReady = false;
+        
+        if (i2cCommand == CMD_SET_PID) {
+            DEBUG_SERIAL.println("[I2C1] PID values updated from ESP32");
+            DEBUG_SERIAL.printf("  Angle: Kp=%.2f Ki=%.3f\n", 
+                               currentPIDConfig.angle_kp, currentPIDConfig.angle_ki);
+            DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                               currentPIDConfig.rate_kp_roll_pitch, currentPIDConfig.rate_ki_roll_pitch, currentPIDConfig.rate_kd_roll_pitch);
+            DEBUG_SERIAL.printf("  Rate Yaw: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                               currentPIDConfig.yaw_rate_kp, currentPIDConfig.yaw_rate_ki, currentPIDConfig.yaw_rate_kd);
+        } else if (i2cCommand == CMD_SAVE_PID) {
+            if (savePIDConfig(currentPIDConfig)) {
+                DEBUG_SERIAL.println("[I2C1] PID config saved to SD card");
+            } else {
+                DEBUG_SERIAL.println("[I2C1] ERROR: Failed to save PID config");
+            }
+        }
+    }
+    
+    // Update LED status indicator
+    updateLED();
     
     // Check for RC signal timeouts
     checkRCTimeouts();
@@ -243,5 +342,7 @@ void loop() {
         lastPrint = now_ms;
         printStatus();
     }
+    
+    // Heartbeat disabled - PID values only shown on boot or ESP32 update
 }
 

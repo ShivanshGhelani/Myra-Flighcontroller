@@ -49,13 +49,15 @@ void setupWebServer() {
     DEBUG_SERIAL.print("  Clients: ");
     DEBUG_SERIAL.println(WiFi.softAPgetStationNum());
     
-    // Initialize default PID values
-    currentPID.pitch_roll_kp = DEFAULT_PR_KP;
-    currentPID.pitch_roll_ki = DEFAULT_PR_KI;
-    currentPID.pitch_roll_kd = DEFAULT_PR_KD;
-    currentPID.yaw_kp = DEFAULT_YAW_KP;
-    currentPID.yaw_ki = DEFAULT_YAW_KI;
-    currentPID.yaw_kd = DEFAULT_YAW_KD;
+    // Initialize default cascaded PID values
+    currentPID.angle_kp = DEFAULT_ANGLE_KP;
+    currentPID.angle_ki = DEFAULT_ANGLE_KI;
+    currentPID.rate_kp_roll_pitch = DEFAULT_RATE_KP_ROLL_PITCH;
+    currentPID.rate_ki_roll_pitch = DEFAULT_RATE_KI_ROLL_PITCH;
+    currentPID.rate_kd_roll_pitch = DEFAULT_RATE_KD_ROLL_PITCH;
+    currentPID.yaw_rate_kp = DEFAULT_YAW_RATE_KP;
+    currentPID.yaw_rate_ki = DEFAULT_YAW_RATE_KI;
+    currentPID.yaw_rate_kd = DEFAULT_YAW_RATE_KD;
     currentPID.dt = DEFAULT_DT;
     
     // Route: Main page
@@ -196,6 +198,22 @@ void setupWebServer() {
     DEBUG_SERIAL.println("  Access at: http://192.168.4.1");
     DEBUG_SERIAL.println("  Captive portal enabled");
     DEBUG_SERIAL.println("  Waiting for client connections...");
+    
+    // Fetch current PID values from Teensy (loaded from SD card on Teensy boot)
+    DEBUG_SERIAL.println("[Web] Fetching PID values from Teensy...");
+    delay(500);  // Give Teensy time to finish boot
+    I2CResult result = requestPIDValues(currentPID);
+    if (result == I2C_OK) {
+        DEBUG_SERIAL.println("✓ PID values loaded from Teensy");
+        DEBUG_SERIAL.printf("  Angle: Kp=%.2f Ki=%.3f\n", 
+                           currentPID.angle_kp, currentPID.angle_ki);
+        DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                           currentPID.rate_kp_roll_pitch, currentPID.rate_ki_roll_pitch, currentPID.rate_kd_roll_pitch);
+        DEBUG_SERIAL.printf("  Yaw Rate: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                           currentPID.yaw_rate_kp, currentPID.yaw_rate_ki, currentPID.yaw_rate_kd);
+    } else {
+        DEBUG_SERIAL.println("  WARNING: Could not fetch PID from Teensy, using defaults");
+    }
 }
 
 String getHTMLPage() {
@@ -416,37 +434,51 @@ String getHTMLPage() {
         </div>
         
         <div class="param-group">
-            <h3>Pitch & Roll PID</h3>
+            <h3>🎯 Angle Loop (Outer) - Roll/Pitch</h3>
             <div class="param-row">
                 <div class="param-item">
-                    <label for="pr_kp">Kp (Proportional)</label>
-                    <input type="number" id="pr_kp" step="0.01" value="1.50">
+                    <label for="angle_kp">Kp (deg/s per deg)</label>
+                    <input type="number" id="angle_kp" step="0.1" value="4.0">
                 </div>
                 <div class="param-item">
-                    <label for="pr_ki">Ki (Integral)</label>
-                    <input type="number" id="pr_ki" step="0.01" value="0.05">
-                </div>
-                <div class="param-item">
-                    <label for="pr_kd">Kd (Derivative)</label>
-                    <input type="number" id="pr_kd" step="0.01" value="0.80">
+                    <label for="angle_ki">Ki (optional)</label>
+                    <input type="number" id="angle_ki" step="0.01" value="0.0">
                 </div>
             </div>
         </div>
         
         <div class="param-group">
-            <h3>Yaw PID</h3>
+            <h3>⚡ Rate Loop (Inner) - Roll/Pitch</h3>
             <div class="param-row">
                 <div class="param-item">
-                    <label for="yaw_kp">Kp (Proportional)</label>
-                    <input type="number" id="yaw_kp" step="0.01" value="2.00">
+                    <label for="rate_kp">Kp</label>
+                    <input type="number" id="rate_kp" step="0.001" value="0.100">
                 </div>
                 <div class="param-item">
-                    <label for="yaw_ki">Ki (Integral)</label>
-                    <input type="number" id="yaw_ki" step="0.01" value="0.10">
+                    <label for="rate_ki">Ki</label>
+                    <input type="number" id="rate_ki" step="0.001" value="0.020">
                 </div>
                 <div class="param-item">
-                    <label for="yaw_kd">Kd (Derivative)</label>
-                    <input type="number" id="yaw_kd" step="0.01" value="0.50">
+                    <label for="rate_kd">Kd</label>
+                    <input type="number" id="rate_kd" step="0.0001" value="0.003">
+                </div>
+            </div>
+        </div>
+        
+        <div class="param-group">
+            <h3>🔄 Yaw Rate</h3>
+            <div class="param-row">
+                <div class="param-item">
+                    <label for="yaw_kp">Kp</label>
+                    <input type="number" id="yaw_kp" step="0.001" value="0.150">
+                </div>
+                <div class="param-item">
+                    <label for="yaw_ki">Ki</label>
+                    <input type="number" id="yaw_ki" step="0.001" value="0.020">
+                </div>
+                <div class="param-item">
+                    <label for="yaw_kd">Kd</label>
+                    <input type="number" id="yaw_kd" step="0.001" value="0.000">
                 </div>
             </div>
         </div>
@@ -638,12 +670,14 @@ String getHTMLPage() {
             fetch('/pid')
                 .then(response => response.json())
                 .then(data => {
-                    document.getElementById('pr_kp').value = data.pitch_roll_kp.toFixed(2);
-                    document.getElementById('pr_ki').value = data.pitch_roll_ki.toFixed(2);
-                    document.getElementById('pr_kd').value = data.pitch_roll_kd.toFixed(2);
-                    document.getElementById('yaw_kp').value = data.yaw_kp.toFixed(2);
-                    document.getElementById('yaw_ki').value = data.yaw_ki.toFixed(2);
-                    document.getElementById('yaw_kd').value = data.yaw_kd.toFixed(2);
+                    document.getElementById('angle_kp').value = data.angle_kp.toFixed(2);
+                    document.getElementById('angle_ki').value = data.angle_ki.toFixed(3);
+                    document.getElementById('rate_kp').value = data.rate_kp_roll_pitch.toFixed(3);
+                    document.getElementById('rate_ki').value = data.rate_ki_roll_pitch.toFixed(3);
+                    document.getElementById('rate_kd').value = data.rate_kd_roll_pitch.toFixed(4);
+                    document.getElementById('yaw_kp').value = data.yaw_rate_kp.toFixed(3);
+                    document.getElementById('yaw_ki').value = data.yaw_rate_ki.toFixed(3);
+                    document.getElementById('yaw_kd').value = data.yaw_rate_kd.toFixed(4);
                     document.getElementById('dt').value = data.dt.toFixed(3);
                     showStatus('Values loaded from Teensy', 'success');
                 })
@@ -654,9 +688,11 @@ String getHTMLPage() {
         
         function applyPID() {
             const params = new URLSearchParams();
-            params.append('pr_kp', document.getElementById('pr_kp').value);
-            params.append('pr_ki', document.getElementById('pr_ki').value);
-            params.append('pr_kd', document.getElementById('pr_kd').value);
+            params.append('angle_kp', document.getElementById('angle_kp').value);
+            params.append('angle_ki', document.getElementById('angle_ki').value);
+            params.append('rate_kp', document.getElementById('rate_kp').value);
+            params.append('rate_ki', document.getElementById('rate_ki').value);
+            params.append('rate_kd', document.getElementById('rate_kd').value);
             params.append('yaw_kp', document.getElementById('yaw_kp').value);
             params.append('yaw_ki', document.getElementById('yaw_ki').value);
             params.append('yaw_kd', document.getElementById('yaw_kd').value);
@@ -704,12 +740,14 @@ String getHTMLPage() {
 
 String getPIDJSON() {
     String json = "{";
-    json += "\"pitch_roll_kp\":" + String(currentPID.pitch_roll_kp, 2) + ",";
-    json += "\"pitch_roll_ki\":" + String(currentPID.pitch_roll_ki, 2) + ",";
-    json += "\"pitch_roll_kd\":" + String(currentPID.pitch_roll_kd, 2) + ",";
-    json += "\"yaw_kp\":" + String(currentPID.yaw_kp, 2) + ",";
-    json += "\"yaw_ki\":" + String(currentPID.yaw_ki, 2) + ",";
-    json += "\"yaw_kd\":" + String(currentPID.yaw_kd, 2) + ",";
+    json += "\"angle_kp\":" + String(currentPID.angle_kp, 2) + ",";
+    json += "\"angle_ki\":" + String(currentPID.angle_ki, 3) + ",";
+    json += "\"rate_kp_roll_pitch\":" + String(currentPID.rate_kp_roll_pitch, 3) + ",";
+    json += "\"rate_ki_roll_pitch\":" + String(currentPID.rate_ki_roll_pitch, 3) + ",";
+    json += "\"rate_kd_roll_pitch\":" + String(currentPID.rate_kd_roll_pitch, 4) + ",";
+    json += "\"yaw_rate_kp\":" + String(currentPID.yaw_rate_kp, 3) + ",";
+    json += "\"yaw_rate_ki\":" + String(currentPID.yaw_rate_ki, 3) + ",";
+    json += "\"yaw_rate_kd\":" + String(currentPID.yaw_rate_kd, 4) + ",";
     json += "\"dt\":" + String(currentPID.dt, 3);
     json += "}";
     return json;
@@ -717,46 +755,60 @@ String getPIDJSON() {
 
 void handlePIDUpdate(AsyncWebServerRequest *request) {
     // Parse and VALIDATE parameters (CRITICAL SAFETY)
-    if (request->hasParam("pr_kp", true)) {
-        float val = request->getParam("pr_kp", true)->value().toFloat();
-        currentPID.pitch_roll_kp = constrain(val, PID_KP_MIN, PID_KP_MAX);
-        if (val != currentPID.pitch_roll_kp) {
-            DEBUG_SERIAL.printf("[Web] Clamped Kp: %.2f -> %.2f\n", val, currentPID.pitch_roll_kp);
+    if (request->hasParam("angle_kp", true)) {
+        float val = request->getParam("angle_kp", true)->value().toFloat();
+        currentPID.angle_kp = constrain(val, ANGLE_KP_MIN, ANGLE_KP_MAX);
+        if (val != currentPID.angle_kp) {
+            DEBUG_SERIAL.printf("[Web] Clamped Angle Kp: %.2f -> %.2f\n", val, currentPID.angle_kp);
         }
     }
-    if (request->hasParam("pr_ki", true)) {
-        float val = request->getParam("pr_ki", true)->value().toFloat();
-        currentPID.pitch_roll_ki = constrain(val, PID_KI_MIN, PID_KI_MAX);
-        if (val != currentPID.pitch_roll_ki) {
-            DEBUG_SERIAL.printf("[Web] Clamped Ki: %.2f -> %.2f\n", val, currentPID.pitch_roll_ki);
+    if (request->hasParam("angle_ki", true)) {
+        float val = request->getParam("angle_ki", true)->value().toFloat();
+        currentPID.angle_ki = constrain(val, ANGLE_KI_MIN, ANGLE_KI_MAX);
+        if (val != currentPID.angle_ki) {
+            DEBUG_SERIAL.printf("[Web] Clamped Angle Ki: %.3f -> %.3f\n", val, currentPID.angle_ki);
         }
     }
-    if (request->hasParam("pr_kd", true)) {
-        float val = request->getParam("pr_kd", true)->value().toFloat();
-        currentPID.pitch_roll_kd = constrain(val, PID_KD_MIN, PID_KD_MAX);
-        if (val != currentPID.pitch_roll_kd) {
-            DEBUG_SERIAL.printf("[Web] Clamped Kd: %.2f -> %.2f\n", val, currentPID.pitch_roll_kd);
+    if (request->hasParam("rate_kp", true)) {
+        float val = request->getParam("rate_kp", true)->value().toFloat();
+        currentPID.rate_kp_roll_pitch = constrain(val, RATE_KP_MIN, RATE_KP_MAX);
+        if (val != currentPID.rate_kp_roll_pitch) {
+            DEBUG_SERIAL.printf("[Web] Clamped Rate Kp: %.3f -> %.3f\n", val, currentPID.rate_kp_roll_pitch);
+        }
+    }
+    if (request->hasParam("rate_ki", true)) {
+        float val = request->getParam("rate_ki", true)->value().toFloat();
+        currentPID.rate_ki_roll_pitch = constrain(val, RATE_KI_MIN, RATE_KI_MAX);
+        if (val != currentPID.rate_ki_roll_pitch) {
+            DEBUG_SERIAL.printf("[Web] Clamped Rate Ki: %.3f -> %.3f\n", val, currentPID.rate_ki_roll_pitch);
+        }
+    }
+    if (request->hasParam("rate_kd", true)) {
+        float val = request->getParam("rate_kd", true)->value().toFloat();
+        currentPID.rate_kd_roll_pitch = constrain(val, RATE_KD_MIN, RATE_KD_MAX);
+        if (val != currentPID.rate_kd_roll_pitch) {
+            DEBUG_SERIAL.printf("[Web] Clamped Rate Kd: %.4f -> %.4f\n", val, currentPID.rate_kd_roll_pitch);
         }
     }
     if (request->hasParam("yaw_kp", true)) {
         float val = request->getParam("yaw_kp", true)->value().toFloat();
-        currentPID.yaw_kp = constrain(val, PID_KP_MIN, PID_KP_MAX);
-        if (val != currentPID.yaw_kp) {
-            DEBUG_SERIAL.printf("[Web] Clamped Yaw Kp: %.2f -> %.2f\n", val, currentPID.yaw_kp);
+        currentPID.yaw_rate_kp = constrain(val, RATE_KP_MIN, RATE_KP_MAX);
+        if (val != currentPID.yaw_rate_kp) {
+            DEBUG_SERIAL.printf("[Web] Clamped Yaw Kp: %.3f -> %.3f\n", val, currentPID.yaw_rate_kp);
         }
     }
     if (request->hasParam("yaw_ki", true)) {
         float val = request->getParam("yaw_ki", true)->value().toFloat();
-        currentPID.yaw_ki = constrain(val, PID_KI_MIN, PID_KI_MAX);
-        if (val != currentPID.yaw_ki) {
-            DEBUG_SERIAL.printf("[Web] Clamped Yaw Ki: %.2f -> %.2f\n", val, currentPID.yaw_ki);
+        currentPID.yaw_rate_ki = constrain(val, RATE_KI_MIN, RATE_KI_MAX);
+        if (val != currentPID.yaw_rate_ki) {
+            DEBUG_SERIAL.printf("[Web] Clamped Yaw Ki: %.3f -> %.3f\n", val, currentPID.yaw_rate_ki);
         }
     }
     if (request->hasParam("yaw_kd", true)) {
         float val = request->getParam("yaw_kd", true)->value().toFloat();
-        currentPID.yaw_kd = constrain(val, PID_KD_MIN, PID_KD_MAX);
-        if (val != currentPID.yaw_kd) {
-            DEBUG_SERIAL.printf("[Web] Clamped Yaw Kd: %.2f -> %.2f\n", val, currentPID.yaw_kd);
+        currentPID.yaw_rate_kd = constrain(val, RATE_KD_MIN, RATE_KD_MAX);
+        if (val != currentPID.yaw_rate_kd) {
+            DEBUG_SERIAL.printf("[Web] Clamped Yaw Kd: %.4f -> %.4f\n", val, currentPID.yaw_rate_kd);
         }
     }
     if (request->hasParam("dt", true)) {
@@ -768,9 +820,10 @@ void handlePIDUpdate(AsyncWebServerRequest *request) {
     }
     
     // Check for NaN (corrupted input)
-    if (isnan(currentPID.pitch_roll_kp) || isnan(currentPID.pitch_roll_ki) || 
-        isnan(currentPID.pitch_roll_kd) || isnan(currentPID.yaw_kp) || 
-        isnan(currentPID.yaw_ki) || isnan(currentPID.yaw_kd) || isnan(currentPID.dt)) {
+    if (isnan(currentPID.angle_kp) || isnan(currentPID.angle_ki) || 
+        isnan(currentPID.rate_kp_roll_pitch) || isnan(currentPID.rate_ki_roll_pitch) || 
+        isnan(currentPID.rate_kd_roll_pitch) || isnan(currentPID.yaw_rate_kp) || 
+        isnan(currentPID.yaw_rate_ki) || isnan(currentPID.yaw_rate_kd) || isnan(currentPID.dt)) {
         DEBUG_SERIAL.println("[Web] REJECTED: NaN detected in PID values");
         request->send(400, "text/plain", "Invalid values (NaN)");
         return;

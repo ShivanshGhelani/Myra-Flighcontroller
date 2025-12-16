@@ -57,7 +57,7 @@ void decodeIbusPacket() {
 
 // ===== SETUP RC INPUT =====
 void setupRC() {
-    DEBUG_SERIAL.println("[RC] Initializing iBUS receiver...");
+    // DEBUG_SERIAL.println("[RC] Initializing iBUS receiver...");
     
     // Initialize iBUS serial: 115200 baud, 8 data bits, no parity, 1 stop bit
     IBUS_SERIAL.begin(115200, SERIAL_8N1);

@@ -148,10 +148,11 @@ struct SensorData {
 // ESC Hardware: Opto DShot ESCs (currently running PWM mode at 250Hz)
 // Motor Mount: ~10° inward tilt angle for improved stability
 // Note: DShot protocol not yet implemented - using standard PWM
-#define MOTOR_FL_PIN 28  // Front Left (FlexPWM2 Module 2)
-#define MOTOR_RL_PIN 29  // Rear Left
-#define MOTOR_RR_PIN 36  // Rear Right
-#define MOTOR_FR_PIN 37  // Front Right
+// VERIFIED MAPPING: User confirmed physical hardware connections
+#define MOTOR_FL_PIN 28  // Front Left (user verified)
+#define MOTOR_FR_PIN 37  // Front Right (user verified)
+#define MOTOR_RR_PIN 36  // Rear Right (user verified)
+#define MOTOR_RL_PIN 29  // Rear Left (user verified)
 
 // ============================================================================
 // RC VALUE CONSTANTS (iBUS protocol values same as PWM microseconds)
@@ -180,38 +181,43 @@ struct SensorData {
 // Prevents motor stalls and desync on BLHeli-S ESCs at zero throttle
 // Applied only when armed - disarmed = true zero
 #define MOTOR_IDLE_THROTTLE 0.05f  // 5% minimum spin when armed
-// ============================================================================
-// PID CONTROLLER GAINS - ROLL
-// ============================================================================
-// NOTE: Angle mode gains - P on angle error, D on gyro rate
-// Increased to compensate for removed 0.01 scaling
-#define ROLL_KP      4.0f   // Proportional gain (no scaling - direct authority)
-#define ROLL_KI      0.0f   // Integral gain (disabled)
-#define ROLL_KD      0.0f   // Derivative gain (disabled - P-only first)
 
 // ============================================================================
-// PID CONTROLLER GAINS - PITCH
+// CASCADED PID CONTROL - Industry Standard Architecture
 // ============================================================================
-#define PITCH_KP     4.0f   // Proportional gain (no scaling - direct authority)
-#define PITCH_KI     0.0f   // Integral gain (disabled)
-#define PITCH_KD     0.0f   // Derivative gain (disabled - P-only first)
+// Outer loop: ANGLE error → P/PI → desired RATE (deg/s)
+// Inner loop: RATE error → PID → motor torque (µs)
+//
+// This is how Betaflight, PX4, and ArduPilot work.
+// Single-loop angle PID causes flips and instability.
 
 // ============================================================================
-// PID CONTROLLER GAINS - YAW (Rate-Only Control)
+// ANGLE LOOP (Outer) - Roll/Pitch Only
 // ============================================================================
-#define YAW_KP       2.0f   // Proportional gain (rate control)
-#define YAW_KI       0.0f   // Integral gain (disabled)
-#define YAW_KD       0.0f   // Derivative gain (disabled)
+#define ANGLE_KP     4.0f   // Angle → Rate conversion (deg/s per deg)
+#define ANGLE_KI     0.0f   // MUST be 0 for mapping drones (fights wind/GPS/position controller)
+                            // P-only angle loop matches ArduPilot/PX4/DJI
+#define MAX_ANGLE    20.0f  // Maximum tilt angle (degrees)
+#define MAX_RATE     200.0f // Maximum angular rate (deg/s)
+
+// ============================================================================
+// RATE LOOP (Inner) - Roll/Pitch/Yaw
+// ============================================================================
+// Roll/Pitch Rate PID (big 500mm quad, 8-10" props)
+// CRITICAL FIX #4: Increased for 500mm quad (was too low, causing under-damping)
+#define RATE_KP_ROLL_PITCH  0.18f   // Rate P gain (0.15-0.25 range for 10" props)
+#define RATE_KI_ROLL_PITCH  0.02f   // Rate I gain (keep conservative)
+#define RATE_KD_ROLL_PITCH  0.005f  // Rate D gain (0.004-0.008 range, filtered)
+
+// Yaw Rate PID
+#define YAW_RATE_KP  0.15f  // Yaw rate P gain
+#define YAW_RATE_KI  0.02f  // Yaw rate I gain
+#define YAW_RATE_KD  0.0f   // Yaw rate D gain (usually 0)
 
 // ============================================================================
 // PID LIMITS
 // ============================================================================
-// NOTE: Units are in µs (motor PWM units), but PID outputs are dimensionless
-// (kp * degrees). The 0.01 scaling factor in FlightController.cpp converts
-// PID output → motor units. This makes tuning feel "soft" but prevents saturation.
-// Example: 10° error * kp(1.2) * 0.01 = 0.12µs correction (very gentle)
-#define PID_ROLL_MAX    150.0f  // Maximum roll correction (μs) - prevents motor saturation
-#define PID_PITCH_MAX   150.0f  // Maximum pitch correction (μs) - prevents motor saturation
+#define PID_RATE_MAX    150.0f  // Maximum rate correction (μs)
 #define PID_YAW_MAX     100.0f  // Maximum yaw correction (μs)
 #define PID_INTEGRAL_MAX 50.0f  // Maximum integral windup
 

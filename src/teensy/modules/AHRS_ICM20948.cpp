@@ -30,7 +30,7 @@ bool has_valid_angles = false;
 unsigned long lastAHRSUpdate = 0;
 
 bool setupAHRS() {
-    DEBUG_SERIAL.println("\n[AHRS] Initializing ICM-20948 with DMP...");
+    // DEBUG_SERIAL.println("\n[AHRS] Initializing ICM-20948 with DMP...");
     
     // Initialize I2C
     Wire.begin();
@@ -40,24 +40,24 @@ bool setupAHRS() {
     // Initialize sensor
     myICM.begin(Wire, 1); // AD0 = 1 for address 0x69
     
-    DEBUG_SERIAL.print("  Initialization of sensor: ");
-    DEBUG_SERIAL.println(myICM.statusString());
+    // DEBUG_SERIAL.print("  Initialization of sensor: ");
+    // DEBUG_SERIAL.println(myICM.statusString());
     if (myICM.status != ICM_20948_Stat_Ok) {
-        DEBUG_SERIAL.println("    ✗ FAILED - retrying...");
+        // DEBUG_SERIAL.println("    ✗ FAILED - retrying...");
         delay(500);
         myICM.begin(Wire, 1);
         if (myICM.status != ICM_20948_Stat_Ok) {
             return false;
         }
     }
-    DEBUG_SERIAL.println("    ✓ Device connected");
+    // DEBUG_SERIAL.println("    ✓ Device connected");
     
     // Configure sensor ranges: ±1000dps gyro, ±8g accel (for flight)
     ICM_20948_fss_t myFSS;
     myFSS.a = gpm8;    // ±8g accelerometer (aggressive maneuvers)
     myFSS.g = dps1000; // ±1000dps gyroscope (360° flip in 0.36s)
     myICM.setFullScale((ICM_20948_Internal_Acc | ICM_20948_Internal_Gyr), myFSS);
-    DEBUG_SERIAL.println("    ✓ Ranges: ±8g accel, ±1000dps gyro");
+    // DEBUG_SERIAL.println("    ✓ Ranges: ±8g accel, ±1000dps gyro");
     
     // Enable DMP
     DEBUG_SERIAL.println("  Enabling DMP (Digital Motion Processor)...");
@@ -91,7 +91,7 @@ bool setupAHRS() {
         return false;
     }
     
-    DEBUG_SERIAL.println("  ✓ AHRS ready @ 225Hz (DMP 6-axis game rotation)");
+    // DEBUG_SERIAL.println("  ✓ AHRS ready @ 225Hz (DMP 6-axis game rotation)");
     
     return true;
 }

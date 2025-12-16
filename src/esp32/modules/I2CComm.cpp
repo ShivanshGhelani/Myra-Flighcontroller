@@ -68,10 +68,10 @@ I2CResult requestPIDValues(PIDParams& params) {
     
     delay(10); // Give Teensy time to prepare response
     
-    // Request 7 floats = 28 bytes
-    uint8_t bytesReceived = Wire.requestFrom((int)TEENSY_I2C_ADDR, 28);
+    // Request 10 floats = 40 bytes (cascaded PID structure)
+    uint8_t bytesReceived = Wire.requestFrom((int)TEENSY_I2C_ADDR, 40);
     
-    if (bytesReceived != 28) {
+    if (bytesReceived != 40) {
         xSemaphoreGive(i2cMutex);
         DEBUG_SERIAL.print("[I2C] Incomplete data received: ");
         DEBUG_SERIAL.print(bytesReceived);
@@ -83,9 +83,9 @@ I2CResult requestPIDValues(PIDParams& params) {
         return I2C_FAIL;
     }
     
-    // Read PID values (7 floats)
+    // Read PID values (10 floats)
     uint8_t* ptr = (uint8_t*)&params;
-    for (int i = 0; i < 28; i++) {
+    for (int i = 0; i < 40; i++) {
         ptr[i] = Wire.read();
     }
     
@@ -108,9 +108,9 @@ bool sendPIDValues(const PIDParams& params) {
     Wire.beginTransmission(TEENSY_I2C_ADDR);
     Wire.write(CMD_SET_PID);
     
-    // Send 7 floats (28 bytes)
+    // Send 10 floats (40 bytes) - cascaded PID structure
     const uint8_t* ptr = (const uint8_t*)&params;
-    for (int i = 0; i < 28; i++) {
+    for (int i = 0; i < 40; i++) {
         Wire.write(ptr[i]);
     }
     
