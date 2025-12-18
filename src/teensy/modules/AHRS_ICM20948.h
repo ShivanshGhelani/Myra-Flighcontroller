@@ -21,6 +21,9 @@ extern ICM_20948_I2C myICM;
 extern float ahrs_roll, ahrs_pitch, ahrs_yaw;
 extern bool ahrs_updated;
 
+// Timestamp (micros) of last valid quaternion/angle update
+extern unsigned long lastAHRSUpdate;
+
 // Quaternion from DMP
 extern float q0, q1, q2, q3;
 

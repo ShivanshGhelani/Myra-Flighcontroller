@@ -59,17 +59,15 @@ void stopAllMotors() {
 
 void motorMixer(float throttle, float roll_correction, float pitch_correction, float yaw_correction) {
     // CRITICAL: Hard idle floor - motors MUST spin after arming
-    // Raised for 2213 motors + 9-10" props to prevent stall at liftoff
-    #define MOTOR_IDLE_US 1180
+    // When throttle is very low, allow motors to drop below the idle floor.
+    // Otherwise the idle clamp prevents "down" authority and can cause random tip-overs
+    // during liftoff/ground-effect because only "up" corrections are possible.
+    const float FLYING_THROTTLE_THRESHOLD = 0.08f;
     
     float base;
-    if (throttle < 0.05f) {
-        // Below 5% throttle = hard idle
-        base = MOTOR_IDLE_US;
-    } else {
-        // Above 5% = throttle response (1120 to 1820µs)
-        base = MOTOR_IDLE_US + throttle * 700;
-    }
+    // CRITICAL: Remove throttle deadzone - causes jump at 5%
+    // Smooth linear response from 0-100% for better takeoff control
+    base = MOTOR_IDLE_US + throttle * 850;  // 1100 to 1950µs linear
     
     // CRITICAL FIX #3: DISABLE throttle authority scaling during tuning
     // Authority scaling masks tuning errors and creates throttle-dependent behavior
@@ -79,22 +77,27 @@ void motorMixer(float throttle, float roll_correction, float pitch_correction, f
     // float authority = constrain(throttle, 0.2f, 1.0f);  // TODO: Re-enable AFTER tuning
     
     // X-configuration motor mixing:
-    // Front Left  (FL): +Roll, +Pitch, -Yaw
-    // Front Right (FR): -Roll, +Pitch, +Yaw
-    // Rear Right  (RR): -Roll, -Pitch, -Yaw
-    // Rear Left   (RL): +Roll, -Pitch, +Yaw
+    // CRITICAL FIX: YAW SIGNS INVERTED for non-standard prop configuration
+    // Props installed opposite to standard (CCW motor uses CW prop, etc.)
+    // This reverses torque reactions → invert yaw signs to compensate
+    // Front Left  (FL): +Roll, +Pitch, +Yaw (was -Yaw)
+    // Front Right (FR): -Roll, +Pitch, -Yaw (was +Yaw)
+    // Rear Right  (RR): -Roll, -Pitch, +Yaw (was -Yaw)
+    // Rear Left   (RL): +Roll, -Pitch, -Yaw (was +Yaw)
     
-    float fl = base + authority * (roll_correction + pitch_correction - yaw_correction);
-    float fr = base + authority * (-roll_correction + pitch_correction + yaw_correction);
-    float rr = base + authority * (-roll_correction - pitch_correction - yaw_correction);
-    float rl = base + authority * (roll_correction - pitch_correction + yaw_correction);
+    float fl = base + authority * (roll_correction + pitch_correction + yaw_correction);
+    float fr = base + authority * (-roll_correction + pitch_correction - yaw_correction);
+    float rr = base + authority * (-roll_correction - pitch_correction + yaw_correction);
+    float rl = base + authority * (roll_correction - pitch_correction - yaw_correction);
     
+    float min_output_us = (throttle < FLYING_THROTTLE_THRESHOLD) ? 1000.0f : (float)MOTOR_IDLE_US;
+
     // SAFETY: Clamp AFTER mixing to guarantee no motor drops below idle
     // This prevents torque spikes and flip-on-liftoff
-    motor_fl = constrain((uint16_t)fl, MOTOR_IDLE_US, 2000);
-    motor_fr = constrain((uint16_t)fr, MOTOR_IDLE_US, 2000);
-    motor_rr = constrain((uint16_t)rr, MOTOR_IDLE_US, 2000);
-    motor_rl = constrain((uint16_t)rl, MOTOR_IDLE_US, 2000);
+    motor_fl = (uint16_t)constrain(fl, min_output_us, 2000.0f);
+    motor_fr = (uint16_t)constrain(fr, min_output_us, 2000.0f);
+    motor_rr = (uint16_t)constrain(rr, min_output_us, 2000.0f);
+    motor_rl = (uint16_t)constrain(rl, min_output_us, 2000.0f);
     
     // Send PWM signals to ESCs
     analogWrite(MOTOR_FL_PIN, usToDuty(motor_fl));

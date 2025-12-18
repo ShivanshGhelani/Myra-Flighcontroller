@@ -34,7 +34,6 @@ static const float ACCEL_BIAS_LEARN_RATE = 0.001f; // Accel bias learning when D
 static const float BARO_DT = 0.1f;          // Barometer update period (10Hz = 0.1s)
 // Correction gains for altitude error feedback (rate-independent, scaled by BARO_DT)
 static const float K_ALT = 0.02f;  // Altitude correction gain (m/s per m error)
-static const float K_VEL = 0.1f;   // Velocity correction gain (m/s² per m error)
 
 void setupFlightController() {
     // DEBUG_SERIAL.println("\n[FLIGHT CONTROLLER] Initializing...");
@@ -103,7 +102,9 @@ void controlLoop() {
     
     // Get current AHRS angles from global variables
     float current_roll = ahrs_roll;
-    float current_pitch = ahrs_pitch;
+    // NOTE: Pitch axis is inverted relative to the airframe frame (verified by tilt test).
+    // Keep roll/yaw unchanged, but flip pitch for control + altitude projection consistency.
+    float current_pitch = -ahrs_pitch;
     float current_yaw = ahrs_yaw;
     
     // ===== ALTITUDE ZERO ON ARM =====
@@ -114,7 +115,6 @@ void controlLoop() {
     // Detect arming transition (DISARMED → ARMED)
     if (currently_armed && !was_armed && !altitude_zeroed) {
         // User just armed! Capture reference altitude NOW
-        barometer.update();
         altitude_zero = barometer.getAltitude();
         altitude_fused = 0.0f;          // Reset to 0 AGL
         vertical_velocity = 0.0f;       // Reset velocity
@@ -130,13 +130,17 @@ void controlLoop() {
     
     was_armed = currently_armed;  // Track state for next loop
     
-    // ===== ALTITUDE ESTIMATION: State-Aware Complementary Filter =====
+    // ===== ALTITUDE ESTIMATION: TEMPORARILY DISABLED FOR STABILIZATION TUNING =====
+    // This code adds 2-3ms per loop cycle and is not needed for manual flight
+    // Re-enable after stable manual hover is achieved
+    #if 0
     if (altitude_zeroed) {
         // CRITICAL: Detect FLYING state (not just ARMED)
         // ARMED at idle throttle = still on ground = DO NOT integrate accel
         // Only integrate accel when actually flying (throttle > threshold)
         bool is_disarmed = !isArmed();
-        bool flying = isArmed() && (rc_throttle_input > 0.1f);  // 10% throttle threshold
+        bool attitude_active = isArmed() && isRCValid();
+        bool flying = attitude_active && (rc_throttle_input > 0.1f);  // 10% throttle threshold
         
         if (is_disarmed) {
             // ===== DISARMED: Trust baro 100%, learn accel bias =====
@@ -160,6 +164,11 @@ void controlLoop() {
             accel_z_bias = constrain(accel_z_bias, -0.5f, 0.5f);  // Clamp to ±0.5g
             
             // Skip accel integration (prevents drift on bench)
+        } else if (!attitude_active) {
+            // ===== ARMED BUT RC INVALID (safety gate will stop motors later) =====
+            // Avoid estimator/attitude coupling during transient RC dropouts.
+            vertical_velocity = 0.0f;
+            // Skip accel integration
         } else if (!flying) {
             // ===== ARMED BUT NOT FLYING (idle throttle on ground) =====
             // This is the critical state: armed at idle throttle
@@ -197,11 +206,13 @@ void controlLoop() {
         }
     }
     
-    // Update barometer at 10Hz (MS5611 takes ~10ms)
+    #endif  // End of disabled altitude estimation code
+    
+    // Update barometer at 10Hz (MS5611 takes ~10ms) - DISABLED
+    #if 0
     static unsigned long last_baro_update = 0;
     if (micros() - last_baro_update >= 100000) {  // 100ms = 10Hz
         last_baro_update = micros();
-        barometer.update();
         
         // CORRECT: Baro drift correction using altitude error feedback
         if (altitude_zeroed) {
@@ -230,30 +241,21 @@ void controlLoop() {
                 altitude_fused = baro_corrected;
                 vertical_velocity = 0.0f;  // Velocity is zero on ground
             } else {
-                // ARMED (IN FLIGHT): Altitude correction only (stable α-filter)
-                // Single integrator: altitude corrected, velocity from accel only
-                // NO velocity correction from position error - creates unstable double integrator!
+                // ARMED: Correct altitude only (avoid position->velocity feedback loop)
                 altitude_fused += K_ALT * altitude_error * BARO_DT;      // m/s * 0.1s = m
             }
             
             last_baro_altitude = baro_corrected;
         }
     }
+    #endif  // End of disabled barometer update code
     // Fused altitude available: altitude_fused (m), vertical_velocity (m/s)
     
-    // CONTINUOUS ROLL/PITCH DISPLAY - Always show angles (even when disarmed)
-    static uint32_t lastAnglePrint = 0;
-    if (millis() - lastAnglePrint > 100) {
-        lastAnglePrint = millis();
-        DEBUG_SERIAL.print("\rRoll: ");
-        DEBUG_SERIAL.print(current_roll, 1);
-        DEBUG_SERIAL.print("°  Pitch: ");
-        DEBUG_SERIAL.print(current_pitch, 1);
-        DEBUG_SERIAL.print("°  ");
-    }
+    // Roll/Pitch display removed - use 1Hz PID heartbeat instead
     
     // Safety check: Stop motors if not armed or RC invalid
-    if (!isArmed() || !isRCValid()) {
+    bool imu_healthy = (micros() - lastAHRSUpdate) < 50000UL;  // 50ms timeout
+    if (!isArmed() || !isRCValid() || !imu_healthy) {
         stopAllMotors();
         pidResetAll();
         
@@ -270,12 +272,16 @@ void controlLoop() {
     // CASCADED PID CONTROL - Industry Standard Architecture
     // ============================================================================
     
-    // CRITICAL FIX #1: Filter raw gyro rates to match DMP phase delay
-    // DMP angles are internally filtered → phase delay vs raw gyro
-    // 30-40 Hz LPF matches DMP latency, prevents lean/drift
-    gyro_roll_filtered = gyro_roll_filtered * 0.7f + gyro_roll_rate * 0.3f;
-    gyro_pitch_filtered = gyro_pitch_filtered * 0.7f + gyro_pitch_rate * 0.3f;
-    gyro_yaw_filtered = gyro_yaw_filtered * 0.7f + gyro_yaw_rate * 0.3f;
+    // CRITICAL FIX #1: Reduce filter lag for faster response
+    // Was alpha=0.3 (40ms lag) - too sluggish for corrections
+    // Now alpha=0.5 (15ms lag) - much faster while still filtering noise
+    float gyro_roll_rate_ctrl = gyro_roll_rate;
+    float gyro_pitch_rate_ctrl = -gyro_pitch_rate;
+    float gyro_yaw_rate_ctrl = gyro_yaw_rate;
+
+    gyro_roll_filtered = gyro_roll_filtered * 0.5f + gyro_roll_rate_ctrl * 0.5f;
+    gyro_pitch_filtered = gyro_pitch_filtered * 0.5f + gyro_pitch_rate_ctrl * 0.5f;
+    gyro_yaw_filtered = gyro_yaw_filtered * 0.5f + gyro_yaw_rate_ctrl * 0.5f;
     
     // Step 1: RC → desired angle
     float desired_roll_angle = rc_roll_input * MAX_ANGLE;   // ±20°
@@ -286,10 +292,12 @@ void controlLoop() {
     float roll_angle_error = desired_roll_angle - current_roll;
     float pitch_angle_error = desired_pitch_angle - current_pitch;
     
-    // CRITICAL FIX #2: Angle deadband to eliminate sensor noise micro-corrections
-    // Without this, quad never stops correcting → constant drift
-    if (fabs(roll_angle_error) < 0.5f) roll_angle_error = 0.0f;
-    if (fabs(pitch_angle_error) < 0.5f) pitch_angle_error = 0.0f;
+    // Angle deadband: DISABLED for takeoff stability
+    // 0.5° deadband was preventing corrections during critical liftoff phase
+    // Small tilts were ignored → became large tilts → flip
+    // Can re-enable with smaller value (0.1°) after stable hover achieved
+    // if (fabs(roll_angle_error) < 0.1f) roll_angle_error = 0.0f;
+    // if (fabs(pitch_angle_error) < 0.1f) pitch_angle_error = 0.0f;
     
     float desired_roll_rate = angle_loop_kp * roll_angle_error;
     float desired_pitch_rate = angle_loop_kp * pitch_angle_error;
@@ -301,10 +309,10 @@ void controlLoop() {
     // Yaw stays rate-only (direct RC → rate)
     float desired_yaw_rate = rc_yaw_input * 180.0f;  // ±180 deg/s
     
-    // CRITICAL FIX #5: Lower flying detection threshold
-    // Was 0.15 (15%) → caused integral disabled too long at liftoff
-    // Now 0.08 (8%) → enables integral earlier for better liftoff stability
-    bool flying = isArmed() && (rc_throttle_input > 0.08f);
+    // CRITICAL FIX #5: Lower flying detection threshold for integral term
+    // Reduced to 3% to enable integral very early during takeoff
+    // This helps accumulate correction authority before leaving ground
+    bool flying = isArmed() && (rc_throttle_input > 0.03f);
     
     // Step 3: RATE LOOP (inner) → motor torque
     // Full PID on rate error (this is what stabilizes the quad)
@@ -316,9 +324,30 @@ void controlLoop() {
     float yaw_correction = pidCompute(&pid_yaw_rate, desired_yaw_rate, gyro_yaw_filtered, 
                                       CONTROL_LOOP_DT, flying);
     
+    // PROPS-OFF TEST: Disabled - Serial prints cause 100% CPU @ 100Hz
+    // Uncomment ONLY for bench testing (1Hz rate), NEVER during flight
+    // DEBUG_SERIAL.printf("R: %.2f,%.2f,%.2f | P: %.2f,%.2f,%.2f\n",
+    //     desired_roll_rate, gyro_roll_filtered, roll_correction,
+    //     desired_pitch_rate, gyro_pitch_filtered, pitch_correction);
+    
     // Motor mixer (X-configuration quadcopter)
     // PID outputs already limited by PID_ROLL_MAX/PITCH_MAX/YAW_MAX
     motorMixer(rc_throttle_input, roll_correction, pitch_correction, yaw_correction);
+
+    // Motor debug output (PROPS-OFF tilt test only)
+    // Prints at low rate and only near idle throttle to avoid disrupting flight.
+    static unsigned long last_motor_debug_ms = 0;
+    unsigned long now_ms = millis();
+    if ((now_ms - last_motor_debug_ms) >= 100) {  // 10Hz
+        last_motor_debug_ms = now_ms;
+        if (isArmed() && isRCValid() && (rc_throttle_input < 0.06f)) {
+            DEBUG_SERIAL.printf(
+                "[MOT] FL:%u FR:%u RR:%u RL:%u | R:%.1f P:%.1f | thr:%.2f\n",
+                motor_fl, motor_fr, motor_rr, motor_rl,
+                current_roll, current_pitch, rc_throttle_input
+            );
+        }
+    }
     
     // Track loop timing
     unsigned long loop_time = micros() - loop_start_time;

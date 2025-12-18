@@ -105,20 +105,28 @@ I2CResult requestPIDValues(PIDParams& params) {
 }
 
 bool sendPIDValues(const PIDParams& params) {
+    // Acquire mutex with timeout (thread-safe for AsyncWebServer)
+    if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        DEBUG_SERIAL.println("[I2C] Mutex timeout, PID send skipped");
+        return false;
+    }
+    
+    DEBUG_SERIAL.println("[I2C] Sending PID values to Teensy...");
+    
     Wire.beginTransmission(TEENSY_I2C_ADDR);
     Wire.write(CMD_SET_PID);
     
-    // Send 10 floats (40 bytes) - cascaded PID structure
+    // Send PIDParams structure (9 floats = 36 bytes)
     const uint8_t* ptr = (const uint8_t*)&params;
-    for (int i = 0; i < 40; i++) {
+    for (int i = 0; i < sizeof(PIDParams); i++) {
         Wire.write(ptr[i]);
     }
     
     uint8_t error = Wire.endTransmission();
     
     if (error != 0) {
-        DEBUG_SERIAL.print("[I2C] Error sending PID: ");
-        DEBUG_SERIAL.println(error);
+        xSemaphoreGive(i2cMutex);
+        DEBUG_SERIAL.printf("[I2C] Error sending PID: %d\n", error);
         return false;
     }
     
@@ -128,17 +136,27 @@ bool sendPIDValues(const PIDParams& params) {
     uint8_t bytesReceived = Wire.requestFrom((int)TEENSY_I2C_ADDR, 1);
     if (bytesReceived == 1) {
         uint8_t ack = Wire.read();
+        xSemaphoreGive(i2cMutex);
         if (ack == CMD_ACK) {
-            DEBUG_SERIAL.println("[I2C] PID values sent and acknowledged");
+            DEBUG_SERIAL.println("[I2C] ✓ PID values sent and acknowledged");
             return true;
         }
+        DEBUG_SERIAL.printf("[I2C] Wrong ACK received: 0x%02X\n", ack);
+        return false;
     }
     
-    DEBUG_SERIAL.println("[I2C] No ACK received");
+    xSemaphoreGive(i2cMutex);
+    DEBUG_SERIAL.println("[I2C] No ACK received from Teensy");
     return false;
 }
 
 bool savePIDToTeensy() {
+    // Acquire mutex for thread-safe I2C access
+    if (xSemaphoreTake(i2cMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
+        DEBUG_SERIAL.println("[I2C] Mutex timeout, save skipped");
+        return false;
+    }
+    
     Wire.beginTransmission(TEENSY_I2C_ADDR);
     Wire.write(CMD_SAVE_PID);
     uint8_t error = Wire.endTransmission();
@@ -146,10 +164,11 @@ bool savePIDToTeensy() {
     if (error != 0) {
         DEBUG_SERIAL.print("[I2C] Error sending SAVE command: ");
         DEBUG_SERIAL.println(error);
+        xSemaphoreGive(i2cMutex);
         return false;
     }
     
-    delay(50); // Give Teensy time to write to SD card
+    delay(200); // Give Teensy time to write to SD card (file operations can be slow)
     
     // Wait for ACK
     uint8_t bytesReceived = Wire.requestFrom((int)TEENSY_I2C_ADDR, 1);
@@ -157,11 +176,13 @@ bool savePIDToTeensy() {
         uint8_t ack = Wire.read();
         if (ack == CMD_ACK) {
             DEBUG_SERIAL.println("[I2C] PID saved to SD card");
+            xSemaphoreGive(i2cMutex);
             return true;
         }
     }
     
     DEBUG_SERIAL.println("[I2C] Save failed - no ACK");
+    xSemaphoreGive(i2cMutex);
     return false;
 }
 
@@ -262,6 +283,8 @@ I2CResult requestSensorData(SensorData& sensors) {
             sensors = lastValidSensors;
             return I2C_CACHED;
         }
+        // CRITICAL: Zero struct if no cache available
+        memset(&sensors, 0, sizeof(sensors));
         return I2C_FAIL;
     }
     
@@ -278,6 +301,8 @@ I2CResult requestSensorData(SensorData& sensors) {
             sensors = lastValidSensors;
             return I2C_CACHED;
         }
+        // CRITICAL: Zero struct if no cache available
+        memset(&sensors, 0, sizeof(sensors));
         return I2C_FAIL;
     }
     
@@ -295,6 +320,8 @@ I2CResult requestSensorData(SensorData& sensors) {
             sensors = lastValidSensors;
             return I2C_CACHED;
         }
+        // CRITICAL: Zero struct if no cache available
+        memset(&sensors, 0, sizeof(sensors));
         return I2C_FAIL;
     }
     

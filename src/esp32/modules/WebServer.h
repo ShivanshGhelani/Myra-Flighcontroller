@@ -23,6 +23,7 @@ void handleWebServer();
 
 // Get HTML page content
 String getHTMLPage();
+String getSimpleHTML();
 
 // Handle GET /pid endpoint
 String getPIDJSON();

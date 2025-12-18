@@ -27,6 +27,12 @@ private:
     TwoWire& wire;
     uint8_t addr;
     bool initialized;
+
+    enum class ConversionState : uint8_t {
+        Idle,
+        WaitingD1,
+        WaitingD2,
+    };
     
     // Calibration coefficients from PROM
     uint16_t C[8];
@@ -42,9 +48,14 @@ private:
     // Raw ADC values
     uint32_t D1;  // Pressure
     uint32_t D2;  // Temperature
+
+    ConversionState convState;
+    uint32_t convStartUs;
+    static const uint32_t CONVERSION_TIME_US = 10000; // OSR=4096 ~9-10ms
     
     bool readPROM();
-    uint32_t readADC(uint8_t cmd);
+    bool startConversion(uint8_t cmd);
+    uint32_t readADCResult();
     void calculate();
     
     // Commands

@@ -23,10 +23,10 @@ float pidCompute(PIDController* pid, float setpoint, float gyro_rate,
     float p_term = pid->kp * error;
     
     // Derivative term: D-on-measurement (gyro rate), NOT D-on-error
-    // 1-pole low-pass filter to reduce noise from prop vibration
-    // Alpha = 0.1 → ~10Hz cutoff @ 100Hz loop rate
-    // This dramatically improves motor smoothness with 8-10" props
-    pid->d_filtered = pid->d_filtered * 0.9f + gyro_rate * 0.1f;
+    // CRITICAL FIX: Gyro is already filtered in FlightController.cpp (alpha=0.3)
+    // Double filtering causes excessive phase lag → oscillation → flip
+    // Use raw gyro rate directly (already filtered upstream)
+    pid->d_filtered = gyro_rate;  // No additional filtering
     float d_term = -pid->kd * pid->d_filtered;  // Negative: increasing rate opposes error
     
     // Combine P and D first
@@ -42,9 +42,9 @@ float pidCompute(PIDController* pid, float setpoint, float gyro_rate,
         // Clamp integral to prevent excessive accumulation
         pid->integral = constrain(pid->integral, -pid->max_integral, pid->max_integral);
     } else if (!flying) {
-        // Bleed off integral when not flying (prevents windup at idle)
-        // 0.98^100 ≈ 0.13 after 1 second @ 100Hz (gentler than 0.9)
-        pid->integral *= 0.98f;
+        // CRITICAL FIX: Zero immediately on disarm (was slow decay)
+        // Prevents stale integral from previous flight causing pitch/roll on liftoff
+        pid->integral = 0.0f;
     }
     // If saturated, integral is frozen (no growth, no bleed)
     

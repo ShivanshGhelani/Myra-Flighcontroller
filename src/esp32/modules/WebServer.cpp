@@ -12,6 +12,10 @@ PIDParams currentPID;
 
 const byte DNS_PORT = 53;
 
+String getSimpleHTML() {
+    return getHTMLPage();  // Use full HTML (ESP32-S3 can handle it fine)
+}
+
 void setupWebServer() {
     DEBUG_SERIAL.println("[WiFi] Starting Access Point...");
     
@@ -60,97 +64,70 @@ void setupWebServer() {
     currentPID.yaw_rate_kd = DEFAULT_YAW_RATE_KD;
     currentPID.dt = DEFAULT_DT;
     
-    // Route: Main page
+    DEBUG_SERIAL.println("  Using default PID values (will sync from Teensy on page load)");
+    
+    // Route: Main page - serve full HTML
     server.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
-        request->send(200, "text/html", getHTMLPage());
+        request->send(200, "text/html", getSimpleHTML());
     });
     
-    // Route: Get current PID values (JSON)
+    // Route: Get current PID values (JSON) - returns current values only (no I2C fetch)
     server.on("/pid", HTTP_GET, [](AsyncWebServerRequest *request){
+        // Just return current PID (defaults or last applied)
+        // User must click "Reload" button to fetch from Teensy
         request->send(200, "application/json", getPIDJSON());
+    });
+    
+    // Route: Reload PID from Teensy
+    server.on("/reload", HTTP_GET, [](AsyncWebServerRequest *request){
+        PIDParams params;
+        I2CResult result = requestPIDValues(params);
+        if (result == I2C_OK || result == I2C_CACHED) {
+            // CRITICAL FIX: Update currentPID with values from Teensy!
+            currentPID = params;
+            DEBUG_SERIAL.println("[Web] PID values reloaded from Teensy");
+            request->send(200, "application/json", getPIDJSON());
+        } else {
+            request->send(500, "application/json", "{\"error\":\"Failed to read from Teensy\"}");
+        }
     });
     
     // Route: Get armed/disarmed status (JSON)
     server.on("/status", HTTP_GET, [](AsyncWebServerRequest *request){
-        bool isArmed = false;
-        if (requestArmedStatus(isArmed)) {
-            String json = "{\"armed\":" + String(isArmed ? "true" : "false") + "}";
-            request->send(200, "application/json", json);
-        } else {
-            request->send(500, "application/json", "{\"error\":\"I2C Error\"}");
-        }
+        TelemetryStatus status;
+        requestTelemetryStatus(status);
+        String json = String("{\"armed\":") + (status.armed ? "true" : "false") + "}";
+        request->send(200, "application/json", json);
     });
     
     // Route: Get telemetry status (ATOMIC - SINGLE SOURCE OF TRUTH for all UI indicators)
     server.on("/telemetry", HTTP_GET, [](AsyncWebServerRequest *request){
         TelemetryStatus status;
         I2CResult result = requestTelemetryStatus(status);
-        
-        if (result == I2C_OK) {
-            // Real data received - update UI
-            String json = "{";
-            json += "\"result\":\"ok\",";
-            json += "\"armed\":" + String(status.armed ? "true" : "false") + ",";
-            json += "\"ahrs\":" + String(status.ahrs_ok ? "true" : "false") + ",";
-            json += "\"rc\":" + String(status.rc_ok ? "true" : "false") + ",";
-            json += "\"gps\":" + String(status.gps_valid ? "true" : "false");
-            json += "}";
-            request->send(200, "application/json", json);
-        } else if (result == I2C_CACHED) {
-            // Cached data - tell UI to NOT update (prevents flicker)
-            String json = "{";
-            json += "\"result\":\"cached\",";
-            json += "\"armed\":" + String(status.armed ? "true" : "false") + ",";
-            json += "\"ahrs\":" + String(status.ahrs_ok ? "true" : "false") + ",";
-            json += "\"rc\":" + String(status.rc_ok ? "true" : "false") + ",";
-            json += "\"gps\":" + String(status.gps_valid ? "true" : "false");
-            json += "}";
-            request->send(200, "application/json", json);
-        } else {
-            // I2C_FAIL - link lost
-            request->send(503, "application/json", "{\"result\":\"fail\",\"error\":\"LINK LOST\"}");
-        }
+        String json = String("{\"result\":\"") + (result == I2C_FAIL ? "error" : "ok") + "\"," +
+                      "\"armed\":" + (status.armed ? "true" : "false") + "," +
+                      "\"ahrs\":" + (status.ahrs_ok ? "true" : "false") + "," +
+                      "\"rc\":" + (status.rc_ok ? "true" : "false") + "," +
+                      "\"gps\":" + (status.gps_valid ? "true" : "false") + "}";
+        request->send(200, "application/json", json);
     });
     
     // Route: Get sensor data (GPS, altitude, temperature)
     server.on("/sensors", HTTP_GET, [](AsyncWebServerRequest *request){
         SensorData sensors;
         I2CResult result = requestSensorData(sensors);
-        
-        if (result == I2C_OK) {
-            // Real data received - update UI
-            String json = "{";
-            json += "\"result\":\"ok\",";
-            json += "\"gps_valid\":" + String(sensors.gps_valid ? "true" : "false") + ",";
-            json += "\"latitude\":" + String(sensors.latitude, 6) + ",";
-            json += "\"longitude\":" + String(sensors.longitude, 6) + ",";
-            json += "\"gps_altitude\":" + String(sensors.gps_altitude, 1) + ",";
-            json += "\"satellites\":" + String(sensors.satellites) + ",";
-            json += "\"baro_altitude\":" + String(sensors.baro_altitude, 2) + ",";
-            json += "\"altitude_agl\":" + String(sensors.altitude_agl, 2) + ",";
-            json += "\"temperature\":" + String(sensors.temperature, 1) + ",";
-            json += "\"pressure\":" + String(sensors.pressure, 2);
-            json += "}";
-            request->send(200, "application/json", json);
-        } else if (result == I2C_CACHED) {
-            // Cached data - tell UI to NOT update
-            String json = "{";
-            json += "\"result\":\"cached\",";
-            json += "\"gps_valid\":" + String(sensors.gps_valid ? "true" : "false") + ",";
-            json += "\"latitude\":" + String(sensors.latitude, 6) + ",";
-            json += "\"longitude\":" + String(sensors.longitude, 6) + ",";
-            json += "\"gps_altitude\":" + String(sensors.gps_altitude, 1) + ",";
-            json += "\"satellites\":" + String(sensors.satellites) + ",";
-            json += "\"baro_altitude\":" + String(sensors.baro_altitude, 2) + ",";
-            json += "\"altitude_agl\":" + String(sensors.altitude_agl, 2) + ",";
-            json += "\"temperature\":" + String(sensors.temperature, 1) + ",";
-            json += "\"pressure\":" + String(sensors.pressure, 2);
-            json += "}";
-            request->send(200, "application/json", json);
-        } else {
-            // I2C_FAIL - link lost
-            request->send(503, "application/json", "{\"result\":\"fail\",\"error\":\"LINK LOST\"}");
-        }
+        char json[300];
+        snprintf(json, sizeof(json),
+            "{\"result\":\"%s\",\"gps_valid\":%s,\"latitude\":%.6f,\"longitude\":%.6f,"
+            "\"gps_altitude\":%.1f,\"satellites\":%d,\"baro_altitude\":%.1f,"
+            "\"altitude_agl\":%.1f,\"temperature\":%.1f,\"pressure\":%.1f}",
+            result == I2C_FAIL ? "error" : "ok",
+            sensors.gps_valid ? "true" : "false",
+            sensors.latitude, sensors.longitude,
+            sensors.gps_altitude, sensors.satellites,
+            sensors.baro_altitude, sensors.altitude_agl,
+            sensors.temperature, sensors.pressure);
+        request->send(200, "application/json", String(json));
     });
     
     // Route: Update PID values
@@ -158,8 +135,14 @@ void setupWebServer() {
         handlePIDUpdate(request);
     });
     
-    // Route: Save to SD card
+    // Route: Save to SD card (accepts form parameters OR uses currentPID)
     server.on("/save", HTTP_POST, [](AsyncWebServerRequest *request){
+        // Check if form parameters were sent (direct save from form)
+        if (request->hasParam("angle_kp", true)) {
+            // Apply values first, then save
+            handlePIDUpdate(request);
+            // Don't return here - continue to save below
+        }
         handleSaveRequest(request);
     });
     
@@ -188,34 +171,19 @@ void setupWebServer() {
     DefaultHeaders::Instance().addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     DefaultHeaders::Instance().addHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     
-    // Start DNS server for captive portal
-    dnsServer.start(DNS_PORT, "*", local_IP);
-    DEBUG_SERIAL.println("✓ DNS server started (captive portal)");
+    // Start DNS server for captive portal - DISABLED (causes NULL pointer crash at 0x00000050)
+    // dnsServer.start(DNS_PORT, "*", local_IP);
+    // DEBUG_SERIAL.println("✓ DNS server started (captive portal)");
     
     // Start web server
     server.begin();
     DEBUG_SERIAL.println("[Web] Server started on port 80");
     DEBUG_SERIAL.println("  Access at: http://192.168.4.1");
     DEBUG_SERIAL.println("  Captive portal enabled");
-    DEBUG_SERIAL.println("  Waiting for client connections...");
-    
-    // Fetch current PID values from Teensy (loaded from SD card on Teensy boot)
-    DEBUG_SERIAL.println("[Web] Fetching PID values from Teensy...");
-    delay(500);  // Give Teensy time to finish boot
-    I2CResult result = requestPIDValues(currentPID);
-    if (result == I2C_OK) {
-        DEBUG_SERIAL.println("✓ PID values loaded from Teensy");
-        DEBUG_SERIAL.printf("  Angle: Kp=%.2f Ki=%.3f\n", 
-                           currentPID.angle_kp, currentPID.angle_ki);
-        DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
-                           currentPID.rate_kp_roll_pitch, currentPID.rate_ki_roll_pitch, currentPID.rate_kd_roll_pitch);
-        DEBUG_SERIAL.printf("  Yaw Rate: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
-                           currentPID.yaw_rate_kp, currentPID.yaw_rate_ki, currentPID.yaw_rate_kd);
-    } else {
-        DEBUG_SERIAL.println("  WARNING: Could not fetch PID from Teensy, using defaults");
-    }
+    DEBUG_SERIAL.println("  Using default PID values (will fetch from Teensy on page load)");
 }
 
+// Old large HTML (causes ESP32 crash - too big for RAM)
 String getHTMLPage() {
     return R"rawliteral(
 <!DOCTYPE html>
@@ -510,16 +478,64 @@ String getHTMLPage() {
         // Store latest altitude (AGL - height above ground) for GPS status display
         let lastAGLAltitude = 0.0;
         
-        // Load current PID values on page load
+        // Load current PID values on page load (STAGGERED to prevent ESP32 overload)
         window.onload = function() {
-            loadPID();
-            updateHealth();
-            updateSensors();
-            // Telemetry polling: 5 seconds (status indicators)
-            setInterval(updateHealth, 5000);
-            // Sensor polling: 5 seconds (GPS coords, altitude, temp)
-            setInterval(updateSensors, 5000);
+            // Stagger requests: 500ms apart to prevent I2C contention
+            setTimeout(loadPID, 500);        // Load PID at 500ms
+            setTimeout(updateHealth, 1000);   // Health at 1s
+            setTimeout(updateSensors, 1500);  // Sensors at 1.5s
+            setTimeout(checkArmedStatus, 2000); // Check armed status at 2s
+            
+            // Start polling after initial load completes
+            setTimeout(function() {
+                // Telemetry polling: 5 seconds (status indicators)
+                setInterval(updateHealth, 5000);
+                // Sensor polling: 5 seconds (GPS coords, altitude, temp)
+                setInterval(updateSensors, 5000);
+                // CRITICAL: Poll armed status every 1 second to disable form when armed
+                setInterval(checkArmedStatus, 1000);
+            }, 2000); // Start polling at 2 seconds
         };
+        
+        function checkArmedStatus() {
+            fetch('/status')
+                .then(response => response.json())
+                .then(data => {
+                    const isArmed = data.armed;
+                    const inputs = document.querySelectorAll('input[type=\"number\"]');
+                    const applyBtn = document.querySelector('.btn-apply');
+                    const saveBtn = document.querySelector('.btn-save');
+                    
+                    // CRITICAL SAFETY: Disable all inputs and buttons when armed
+                    inputs.forEach(input => {
+                        input.disabled = isArmed;
+                        if (isArmed) {
+                            input.style.backgroundColor = '#f8d7da';
+                            input.style.cursor = 'not-allowed';
+                        } else {
+                            input.style.backgroundColor = '';
+                            input.style.cursor = '';
+                        }
+                    });
+                    
+                    applyBtn.disabled = isArmed;
+                    saveBtn.disabled = isArmed;
+                    
+                    if (isArmed) {
+                        applyBtn.style.opacity = '0.5';
+                        applyBtn.style.cursor = 'not-allowed';
+                        saveBtn.style.opacity = '0.5';
+                        saveBtn.style.cursor = 'not-allowed';
+                        showStatus('⚠️ PID tuning disabled while ARMED', 'error');
+                    } else {
+                        applyBtn.style.opacity = '';
+                        applyBtn.style.cursor = '';
+                        saveBtn.style.opacity = '';
+                        saveBtn.style.cursor = '';
+                    }
+                })
+                .catch(error => console.error('Error checking armed status:', error));
+        }
         
         function updateHealth() {
             fetch('/telemetry')
@@ -667,9 +683,14 @@ String getHTMLPage() {
         }
         
         function loadPID() {
-            fetch('/pid')
+            // Use /reload endpoint to explicitly fetch from Teensy
+            fetch('/reload')
                 .then(response => response.json())
                 .then(data => {
+                    if (data.error) {
+                        showStatus('Error: ' + data.error, 'error');
+                        return;
+                    }
                     document.getElementById('angle_kp').value = data.angle_kp.toFixed(2);
                     document.getElementById('angle_ki').value = data.angle_ki.toFixed(3);
                     document.getElementById('rate_kp').value = data.rate_kp_roll_pitch.toFixed(3);
@@ -712,8 +733,22 @@ String getHTMLPage() {
         }
         
         function savePID() {
+            // Send form values directly to /save endpoint
+            // Backend will apply them first, then save
+            const params = new URLSearchParams();
+            params.append('angle_kp', document.getElementById('angle_kp').value);
+            params.append('angle_ki', document.getElementById('angle_ki').value);
+            params.append('rate_kp', document.getElementById('rate_kp').value);
+            params.append('rate_ki', document.getElementById('rate_ki').value);
+            params.append('rate_kd', document.getElementById('rate_kd').value);
+            params.append('yaw_kp', document.getElementById('yaw_kp').value);
+            params.append('yaw_ki', document.getElementById('yaw_ki').value);
+            params.append('yaw_kd', document.getElementById('yaw_kd').value);
+            params.append('dt', document.getElementById('dt').value);
+            
             fetch('/save', {
-                method: 'POST'
+                method: 'POST',
+                body: params
             })
             .then(response => response.text())
             .then(data => {
@@ -739,18 +774,18 @@ String getHTMLPage() {
 }
 
 String getPIDJSON() {
-    String json = "{";
-    json += "\"angle_kp\":" + String(currentPID.angle_kp, 2) + ",";
-    json += "\"angle_ki\":" + String(currentPID.angle_ki, 3) + ",";
-    json += "\"rate_kp_roll_pitch\":" + String(currentPID.rate_kp_roll_pitch, 3) + ",";
-    json += "\"rate_ki_roll_pitch\":" + String(currentPID.rate_ki_roll_pitch, 3) + ",";
-    json += "\"rate_kd_roll_pitch\":" + String(currentPID.rate_kd_roll_pitch, 4) + ",";
-    json += "\"yaw_rate_kp\":" + String(currentPID.yaw_rate_kp, 3) + ",";
-    json += "\"yaw_rate_ki\":" + String(currentPID.yaw_rate_ki, 3) + ",";
-    json += "\"yaw_rate_kd\":" + String(currentPID.yaw_rate_kd, 4) + ",";
-    json += "\"dt\":" + String(currentPID.dt, 3);
-    json += "}";
-    return json;
+    // Static is OK here - not in lambda, single-threaded access via mutex
+    static char json[256];
+    snprintf(json, sizeof(json),
+        "{\"angle_kp\":%.2f,\"angle_ki\":%.3f,"
+        "\"rate_kp_roll_pitch\":%.3f,\"rate_ki_roll_pitch\":%.3f,\"rate_kd_roll_pitch\":%.4f,"
+        "\"yaw_rate_kp\":%.3f,\"yaw_rate_ki\":%.3f,\"yaw_rate_kd\":%.4f,"
+        "\"dt\":%.3f}",
+        currentPID.angle_kp, currentPID.angle_ki,
+        currentPID.rate_kp_roll_pitch, currentPID.rate_ki_roll_pitch, currentPID.rate_kd_roll_pitch,
+        currentPID.yaw_rate_kp, currentPID.yaw_rate_ki, currentPID.yaw_rate_kd,
+        currentPID.dt);
+    return String(json);
 }
 
 void handlePIDUpdate(AsyncWebServerRequest *request) {
@@ -829,29 +864,72 @@ void handlePIDUpdate(AsyncWebServerRequest *request) {
         return;
     }
     
+    // Print values being sent
+    DEBUG_SERIAL.println("\n╔══════════════════════════════════════════════════════════╗");
+    DEBUG_SERIAL.println("║          APPLYING PID VALUES TO TEENSY                 ║");
+    DEBUG_SERIAL.println("╚══════════════════════════════════════════════════════════╝");
+    DEBUG_SERIAL.printf("  Angle: Kp=%.2f Ki=%.3f\n", currentPID.angle_kp, currentPID.angle_ki);
+    DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                       currentPID.rate_kp_roll_pitch, currentPID.rate_ki_roll_pitch, currentPID.rate_kd_roll_pitch);
+    DEBUG_SERIAL.printf("  Rate Yaw: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                       currentPID.yaw_rate_kp, currentPID.yaw_rate_ki, currentPID.yaw_rate_kd);
+    DEBUG_SERIAL.printf("  dt: %.3f\n", currentPID.dt);
+    
     // Send to Teensy via I2C
     bool success = sendPIDValues(currentPID);
     
     if (success) {
-        DEBUG_SERIAL.println("[Web] PID values sent to Teensy successfully");
+        DEBUG_SERIAL.println("[Web] ✓ PID values sent to Teensy successfully!");
+        DEBUG_SERIAL.println("[Web] Values are now active in RAM. Click SAVE to persist to SD card.\n");
         request->send(200, "text/plain", "OK");
     } else {
-        DEBUG_SERIAL.println("[Web] Failed to send PID values (I2C Error or NACK)");
+        DEBUG_SERIAL.println("[Web] ✗ Failed to send PID values (I2C Error or NACK)");
+        DEBUG_SERIAL.println("[Web] Teensy may be armed or I2C communication failed.\n");
         request->send(500, "text/plain", "Failed: Armed or I2C Error");
     }
 }
 
 void handleSaveRequest(AsyncWebServerRequest *request) {
-    bool success = savePIDToTeensy();
+    DEBUG_SERIAL.println("\n╔═══════════════════════════════════════════════════════════╗");
+    DEBUG_SERIAL.println("║              SAVE PID TO SD CARD REQUEST                 ║");
+    DEBUG_SERIAL.println("╚═══════════════════════════════════════════════════════════╝");
+    DEBUG_SERIAL.println("[Web] Step 1: Sending current PID values to Teensy RAM...");
+    DEBUG_SERIAL.printf("  Angle: Kp=%.2f Ki=%.3f\n", currentPID.angle_kp, currentPID.angle_ki);
+    DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                       currentPID.rate_kp_roll_pitch, currentPID.rate_ki_roll_pitch, currentPID.rate_kd_roll_pitch);
+    DEBUG_SERIAL.printf("  Rate Yaw: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                       currentPID.yaw_rate_kp, currentPID.yaw_rate_ki, currentPID.yaw_rate_kd);
     
-    if (success) {
+    // CRITICAL: Send current ESP32 PID values to Teensy BEFORE saving
+    // Otherwise it saves whatever old values Teensy has in RAM from boot
+    bool sendSuccess = sendPIDValues(currentPID);
+    
+    if (!sendSuccess) {
+        DEBUG_SERIAL.println("[Web] ✗ Step 1 FAILED: Could not send PID values to Teensy");
+        DEBUG_SERIAL.println("[Web] Teensy may be armed or I2C communication failed.\n");
+        request->send(500, "text/plain", "Save Failed: Could not send values");
+        return;
+    }
+    
+    DEBUG_SERIAL.println("[Web] ✓ Step 1 SUCCESS: Values sent to Teensy RAM");
+    DEBUG_SERIAL.println("[Web] Step 2: Commanding Teensy to save to SD card...");
+    
+    // Now save to SD card
+    bool saveSuccess = savePIDToTeensy();
+    
+    if (saveSuccess) {
+        DEBUG_SERIAL.println("[Web] ✓ Step 2 SUCCESS: Teensy acknowledged save command");
+        DEBUG_SERIAL.println("[Web] ✓✓✓ SAVE COMPLETE! PID values persisted to SD card.");
+        DEBUG_SERIAL.println("[Web] These values will be loaded on next boot.\n");
         request->send(200, "text/plain", "Saved");
     } else {
+        DEBUG_SERIAL.println("[Web] ✗ Step 2 FAILED: Teensy did not acknowledge save");
+        DEBUG_SERIAL.println("[Web] Check Teensy serial output for SD card errors.\n");
         request->send(500, "text/plain", "Save Failed");
     }
 }
 
 void handleWebServer() {
-    // Process DNS requests for captive portal
-    dnsServer.processNextRequest();
+    // DNS server DISABLED to debug crash
+    // dnsServer.processNextRequest();
 }

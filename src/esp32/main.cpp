@@ -10,6 +10,9 @@
 #include "modules/WebServer.h"
 #include "modules/LoRa_E32.h"
 
+// External LoRa serial (defined in LoRa_E32.cpp)
+extern HardwareSerial LoRaSerial;
+
 // RGB LED status indicator (for ESP32-S3 addressable LED)
 #define RGB_LED_PIN 38  // Addressable RGB LED on ESP32-S3
 #define RGB_LED_COUNT 1
@@ -26,95 +29,18 @@ RGBState currentRGBState = RGB_RED;  // Start with RED until we know status
 unsigned long lastRGBToggle = 0;
 bool rgbAlternateState = false;
 
-// WS2812B RGB control - conservative timing that should work
+// DISABLED: WS2812B bit-banging with noInterrupts() KILLS WiFi
+// Use FastLED or Adafruit_NeoPixel (RMT-based) instead
 void setRGB(uint8_t r, uint8_t g, uint8_t b) {
-    pinMode(RGB_LED_PIN, OUTPUT);
-    digitalWrite(RGB_LED_PIN, LOW);
-    delayMicroseconds(500);  // Long reset to be sure
-    
-    // Send 24 bits: G, R, B (WS2812B order)
-    uint32_t color = ((uint32_t)g << 16) | ((uint32_t)r << 8) | b;
-    
-    // Use slower but reliable timing
-    noInterrupts();
-    for (int i = 23; i >= 0; i--) {
-        if (color & (1 << i)) {
-            // '1' bit
-            digitalWrite(RGB_LED_PIN, HIGH);
-            delayMicroseconds(1);  // T1H
-            digitalWrite(RGB_LED_PIN, LOW);
-            delayMicroseconds(1);  // T1L
-        } else {
-            // '0' bit
-            digitalWrite(RGB_LED_PIN, HIGH);
-            delayMicroseconds(0);  // T0H (shorter)
-            digitalWrite(RGB_LED_PIN, LOW);
-            delayMicroseconds(1);  // T0L (longer)
-        }
-    }
-    interrupts();
-    
-    // Keep LOW after transmission
-    digitalWrite(RGB_LED_PIN, LOW);
-    delayMicroseconds(500);  // Final reset
+    // TODO: Implement with RMT peripheral instead of bit-banging
+    // For now, disabled to allow stable WiFi
+    (void)r; (void)g; (void)b; // Suppress warnings
 }
 
+// DISABLED: Doing I2C inside loop + noInterrupts() LED updates kills WiFi
 void updateRGBLED() {
-    unsigned long now = millis();
-    
-    // Query telemetry to get status
-    TelemetryStatus telemetry;
-    I2CResult result = requestTelemetryStatus(telemetry);
-    
-    // Determine RGB state (don't consider GPS)
-    bool imu_ok = (result == I2C_OK) && telemetry.ahrs_ok;
-    bool rc_ok = (result == I2C_OK) && telemetry.rc_ok;
-    
-    // Debug output occasionally
-    static unsigned long lastDebug = 0;
-    if (now - lastDebug >= 5000) {
-        lastDebug = now;
-        DEBUG_SERIAL.printf("[RGB] I2C=%d IMU=%d RC=%d State=", result, imu_ok, rc_ok);
-        if (!imu_ok && !rc_ok) DEBUG_SERIAL.println("RED-BLUE-ALT");
-        else if (!imu_ok) DEBUG_SERIAL.println("RED");
-        else if (!rc_ok) DEBUG_SERIAL.println("BLUE");
-        else DEBUG_SERIAL.println("GREEN");
-    }
-    
-    if (!imu_ok && !rc_ok) {
-        currentRGBState = RGB_RED_BLUE_ALT;
-    } else if (!imu_ok) {
-        currentRGBState = RGB_RED;
-    } else if (!rc_ok) {
-        currentRGBState = RGB_BLUE;
-    } else {
-        currentRGBState = RGB_GREEN;
-    }
-    
-    // Update LED based on state
-    switch (currentRGBState) {
-        case RGB_GREEN:
-            setRGB(0, 20, 0);  // Green (low brightness)
-            break;
-        case RGB_RED:
-            setRGB(20, 0, 0);  // Red
-            break;
-        case RGB_BLUE:
-            setRGB(0, 0, 20);  // Blue
-            break;
-        case RGB_RED_BLUE_ALT:
-            // Fast alternating red-blue (200ms each)
-            if (now - lastRGBToggle >= 200) {
-                lastRGBToggle = now;
-                rgbAlternateState = !rgbAlternateState;
-                if (rgbAlternateState) {
-                    setRGB(20, 0, 0);  // Red
-                } else {
-                    setRGB(0, 0, 20);  // Blue
-                }
-            }
-            break;
-    }
+    // TODO: Move to FreeRTOS task with cached telemetry and RMT-based LED
+    // For now, disabled completely to allow stable WiFi
 }
 
 // Telemetry timing
@@ -126,11 +52,11 @@ void setup() {
     DEBUG_SERIAL.begin(115200);
     delay(2000);
     
-    DEBUG_SERIAL.println("\n╔════════════════════════════════════════════════════════════════╗");
-    DEBUG_SERIAL.println("║    XIAO ESP32-S3 - Telemetry & PID Tuning Server             ║");
-    DEBUG_SERIAL.println("║    I2C Master <-> Teensy 4.1 Slave                            ║");
-    DEBUG_SERIAL.println("║    LoRa Telemetry: E32 433MHz                                 ║");
-    DEBUG_SERIAL.println("╚════════════════════════════════════════════════════════════════╝\n");
+    DEBUG_SERIAL.println("\n╔════════════════════════════════════════════════════════════════ ╗");
+    DEBUG_SERIAL.println("  ║    ESP32-S3 - Telemetry & PID Tuning Server                      ║");
+    DEBUG_SERIAL.println("  ║    I2C Master <-> Teensy 4.1 Slave                               ║");
+    DEBUG_SERIAL.println("  ║    LoRa Telemetry: E32 433MHz                                    ║");
+    DEBUG_SERIAL.println("  ╚══════════════════════════════════════════════════════════════════╝\n");
     
     // Initialize RGB LED (start with RED until status known)
     pinMode(RGB_LED_PIN, OUTPUT);
@@ -206,99 +132,90 @@ void setup() {
 
 void loop() {
     unsigned long now = millis();
+
+    // RGB LED DISABLED - noInterrupts() was killing WiFi
+    // TODO: Re-implement with FastLED/RMT in separate task
     
-    // Update RGB LED status indicator (every 200ms for alternating check)
-    static unsigned long lastRGBUpdate = 0;
-    if (now - lastRGBUpdate >= 200) {
-        lastRGBUpdate = now;
-        updateRGBLED();
-    }
-    
-    // Send telemetry via LoRa at 10Hz (first 10 seconds: text mode for testing)
+    // Send telemetry via LoRa at 10Hz (first 10 seconds: text mode for testing at 1Hz)
     if (now - lastTelemetry >= TELEMETRY_INTERVAL) {
         lastTelemetry = now;
         
-        // First 10 seconds: send simple text for debugging
+        // First 10 seconds: send simple text for debugging (1 per second only)
         if (millis() < 10000) {
             static uint32_t testCount = 0;
-            testCount++;
-            String testMsg = "TEST " + String(testCount) + " - Uptime: " + String(millis()/1000) + "s";
-            sendLoRaText(testMsg);
-            DEBUG_SERIAL.println("[LoRa] Sent: " + testMsg);
-            return;
-        }
-        
-        // Build telemetry packet with SENSOR DATA (not PID)
-        TelemetryPacket packet;
-        packet.timestamp = millis();
-        
-        // Get sensor data (GPS + Altimeter) from Teensy
-        SensorData sensors;
-        TelemetryStatus telemetry;
-        I2CResult sensorResult = requestSensorData(sensors);
-        I2CResult telemetryResult = requestTelemetryStatus(telemetry);
-        
-        // Only use real data (I2C_OK), not cached
-        if (sensorResult == I2C_OK) {
-            // Pack GPS altitude into telemetry
-            packet.altitude = sensors.baro_altitude;
-            packet.roll_angle = sensors.latitude;   // Repurpose for lat
-            packet.pitch_angle = sensors.longitude; // Repurpose for lon
-            packet.yaw_angle = sensors.gps_altitude;
-            
-            // Use PID fields to send temp/pressure/sats (repurpose)
-            packet.roll_kp = sensors.temperature;
-            packet.roll_ki = sensors.pressure;
-            packet.roll_kd = (float)sensors.satellites;
-        } else {
-            // I2C failed or cached - send zeros
-            packet.altitude = 0.0f;
-            packet.roll_angle = 0.0f;
-            packet.pitch_angle = 0.0f;
-            packet.yaw_angle = 0.0f;
-            packet.roll_kp = 0.0f;
-            packet.roll_ki = 0.0f;
-            packet.roll_kd = 0.0f;
-        }
-        
-        packet.pitch_kp = 0.0f; // Unused
-        packet.pitch_ki = 0.0f; // Unused
-        packet.pitch_kd = 0.0f; // Unused
-        packet.yaw_kp = 0.0f;   // Unused
-        packet.yaw_ki = 0.0f;   // Unused
-        packet.yaw_kd = 0.0f;   // Unused
-        
-        packet.rssi = getLoRaRSSI();
-        // FAIL-SAFE: Only report armed if telemetry is OK (real data)
-        packet.armed = (telemetryResult == I2C_OK) ? telemetry.armed : 0;
-        
-        // Calculate checksum
-        packet.checksum = calculateChecksum(packet);
-        
-        // Send binary packet via LoRa
-        if (sendTelemetry(packet)) {
-            static unsigned long lastPrint = 0;
-            if (now - lastPrint >= 2000) {
-                lastPrint = now;
-                DEBUG_SERIAL.printf("[LoRa] Telemetry: Alt=%.1fm, Temp=%.1fC, Sats=%d\n", 
-                                   packet.altitude, packet.roll_kp, (int)packet.roll_kd);
+            static unsigned long lastTest = 0;
+            if (now - lastTest >= 1000) { // Only once per second
+                lastTest = now;
+                testCount++;
+                char testMsg[64];
+                snprintf(testMsg, sizeof(testMsg), "TEST %u - Uptime: %lus", testCount, millis()/1000);
+                // LoRa uses HardwareSerial.println internally, avoid String wrapper
+                LoRaSerial.println(testMsg);
+                DEBUG_SERIAL.printf("[LoRa] Sent: %s\n", testMsg);
             }
-        }
+            // DO NOT RETURN - must call handleWebServer() below!
+        } else {
+            // Build telemetry packet with SENSOR DATA (not PID)
+            // CRITICAL: Zero-initialize ALL structs to prevent garbage reads
+            TelemetryPacket packet = {};
+            SensorData sensors = {};
+            TelemetryStatus telemetry = {};
+            
+            packet.timestamp = millis();
+            
+            // Get sensor data (GPS + Altimeter) from Teensy
+            I2CResult sensorResult = requestSensorData(sensors);
+            I2CResult telemetryResult = requestTelemetryStatus(telemetry);
+            
+            // CRITICAL: Only use data if I2C_OK - never trust partial/cached data for LoRa
+            if (sensorResult == I2C_OK) {
+                // Pack GPS altitude into telemetry
+                packet.altitude = sensors.baro_altitude;
+                packet.roll_angle = sensors.latitude;   // Repurpose for lat
+                packet.pitch_angle = sensors.longitude; // Repurpose for lon
+                packet.yaw_angle = sensors.gps_altitude;
+                
+                // Use PID fields to send temp/pressure/sats (repurpose)
+                packet.roll_kp = sensors.temperature;
+                packet.roll_ki = sensors.pressure;
+                packet.roll_kd = (float)sensors.satellites;
+            }
+            // else: already zeroed, send zeros
+            
+            // CRITICAL: Only trust armed status if telemetry is OK
+            if (telemetryResult == I2C_OK) {
+                packet.armed = telemetry.armed ? 1 : 0;
+            }
+            // else: already zeroed (disarmed)
+            
+            packet.rssi = getLoRaRSSI();
+            
+            // Calculate checksum
+            packet.checksum = calculateChecksum(packet);
+            
+            // Send binary packet via LoRa (packet is copied by value, safe for async)
+            if (sendTelemetry(packet)) {
+                static unsigned long lastPrint = 0;
+                if (now - lastPrint >= 2000) {
+                    lastPrint = now;
+                    DEBUG_SERIAL.printf("[LoRa] Telemetry: Alt=%.1fm, Temp=%.1fC, Sats=%d\n", 
+                                       packet.altitude, packet.roll_kp, (int)packet.roll_kd);
+                }
+            }
+        } // End of else (after 10 seconds)
     }
     
     // Process DNS requests for captive portal
     handleWebServer();
     
-    // Monitor WiFi AP status
+    // Monitor WiFi AP status and memory health
     static unsigned long lastAPCheck = 0;
     if (now - lastAPCheck >= 5000) {
         lastAPCheck = now;
         uint8_t clients = WiFi.softAPgetStationNum();
-        if (clients > 0) {
-            DEBUG_SERIAL.print("[WiFi] Clients connected: ");
-            DEBUG_SERIAL.println(clients);
-        }
+        DEBUG_SERIAL.printf("[Health] Free heap: %d | Min heap: %d | Clients: %d\n",
+            ESP.getFreeHeap(), ESP.getMinFreeHeap(), clients);
     }
     
-    delay(1); // Small delay to prevent tight loop
+    yield(); // Let WiFi task run
 }

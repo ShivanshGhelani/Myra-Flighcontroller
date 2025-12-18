@@ -38,4 +38,7 @@ bool loadPIDConfig(PIDConfig& config);
 // Save PID configuration to SD card
 bool savePIDConfig(const PIDConfig& config);
 
+// Diagnostic: Read and display what's actually stored on SD card
+void readAndDisplaySDCard();
+
 #endif // SD_STORAGE_H

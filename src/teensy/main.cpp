@@ -33,6 +33,12 @@ PIDConfig currentPIDConfig;
 // I2C1 command buffer
 volatile uint8_t i2cCommand = 0;
 volatile bool i2cCommandReady = false;
+volatile uint8_t lastI2CCommand = 0;  // Track last command for ACK response
+
+// CRITICAL FIX #1: Race condition protection for PID updates
+// Interrupt writes to pendingPIDConfig, main loop safely applies it
+volatile bool pidUpdatePending = false;
+PIDConfig pendingPIDConfig;
 
 // ============================================================================
 // I2C1 SLAVE HANDLERS (ESP32-S3 Communication)
@@ -86,12 +92,13 @@ void onI2C1Request() {
         Wire1.write((uint8_t*)&sensors, sizeof(sensors));
         
         // Debug log disabled
-    } else if (i2cCommand == CMD_SET_PID) {
+    } else if (i2cCommand == CMD_SET_PID || lastI2CCommand == CMD_SET_PID) {
         // Acknowledge PID update
         Wire1.write(CMD_ACK);
-    } else if (i2cCommand == CMD_SAVE_PID) {
-        // Acknowledge save command
-        Wire1.write(CMD_ACK);
+    } else if (i2cCommand == CMD_SAVE_PID || lastI2CCommand == CMD_SAVE_PID) {
+        // Acknowledge save command (use lastI2CCommand to handle timing issues)
+        // Refuse SD writes while armed to avoid control-loop stalls.
+        Wire1.write(isArmed() ? CMD_NACK : CMD_ACK);
     }
 }
 
@@ -100,42 +107,20 @@ void onI2C1Receive(int numBytes) {
     
     // First byte is always command
     i2cCommand = Wire1.read();
+    lastI2CCommand = i2cCommand;  // Save for ACK response
     
     if (i2cCommand == CMD_SET_PID && numBytes == sizeof(PIDConfig) + 1) {
-        // Receive new PID values
-        uint8_t* ptr = (uint8_t*)&currentPIDConfig;
+        // CRITICAL FIX #1: Store in pending buffer, apply in main loop (race-safe)
+        // Interrupt context should NEVER modify PID values directly
+        uint8_t* ptr = (uint8_t*)&pendingPIDConfig;
         for (size_t i = 0; i < sizeof(PIDConfig); i++) {
             if (Wire1.available()) {
                 ptr[i] = Wire1.read();
             }
         }
         
-        // Apply cascaded PID gains with SAFETY CONSTRAINTS
-        // Angle loop parameters (stored in FlightController globals)
-        extern float angle_loop_kp;
-        extern float angle_loop_ki;
-        angle_loop_kp = constrain(currentPIDConfig.angle_kp, 0.0f, 10.0f);
-        angle_loop_ki = constrain(currentPIDConfig.angle_ki, 0.0f, 1.0f);
-        
-        // Rate loop parameters (inner loop PID controllers)
-        pid_roll_rate.kp = constrain(currentPIDConfig.rate_kp_roll_pitch, 0.0f, 2.0f);
-        pid_roll_rate.ki = constrain(currentPIDConfig.rate_ki_roll_pitch, 0.0f, 0.5f);
-        pid_roll_rate.kd = constrain(currentPIDConfig.rate_kd_roll_pitch, 0.0f, 0.1f);
-        pid_pitch_rate.kp = constrain(currentPIDConfig.rate_kp_roll_pitch, 0.0f, 2.0f);
-        pid_pitch_rate.ki = constrain(currentPIDConfig.rate_ki_roll_pitch, 0.0f, 0.5f);
-        pid_pitch_rate.kd = constrain(currentPIDConfig.rate_kd_roll_pitch, 0.0f, 0.1f);
-        pid_yaw_rate.kp = constrain(currentPIDConfig.yaw_rate_kp, 0.0f, 2.0f);
-        pid_yaw_rate.ki = constrain(currentPIDConfig.yaw_rate_ki, 0.0f, 0.5f);
-        pid_yaw_rate.kd = constrain(currentPIDConfig.yaw_rate_kd, 0.0f, 0.1f);
-        
-        // Print PID values being applied
-        DEBUG_SERIAL.println("[I2C] ✓ NEW PID VALUES APPLIED:");
-        DEBUG_SERIAL.printf("  Angle: Kp=%.2f Ki=%.3f\n", angle_loop_kp, angle_loop_ki);
-        DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
-                           pid_roll_rate.kp, pid_roll_rate.ki, pid_roll_rate.kd);
-        DEBUG_SERIAL.printf("  Rate Yaw: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
-                           pid_yaw_rate.kp, pid_yaw_rate.ki, pid_yaw_rate.kd);
-        
+        // Signal main loop to apply changes safely
+        pidUpdatePending = true;
         i2cCommandReady = true;
     } else if (i2cCommand == CMD_SAVE_PID) {
         // Save PID to SD card
@@ -271,15 +256,7 @@ void setup() {
     pid_yaw_rate.ki = constrain(currentPIDConfig.yaw_rate_ki, 0.0f, 0.5f);
     pid_yaw_rate.kd = constrain(currentPIDConfig.yaw_rate_kd, 0.0f, 0.1f);
     
-    // Print ACTUAL PID values being used
-    DEBUG_SERIAL.println("[PID] Cascaded controllers configured:");
-    DEBUG_SERIAL.printf("  Angle loop: Kp=%.2f Ki=%.3f\n", 
-                       currentPIDConfig.angle_kp, currentPIDConfig.angle_ki);
-    DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
-                       currentPIDConfig.rate_kp_roll_pitch, currentPIDConfig.rate_ki_roll_pitch, currentPIDConfig.rate_kd_roll_pitch);
-    DEBUG_SERIAL.printf("  Rate Yaw: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
-                       currentPIDConfig.yaw_rate_kp, currentPIDConfig.yaw_rate_ki, currentPIDConfig.yaw_rate_kd);
-    DEBUG_SERIAL.println("  Status: OK");
+    // Note: PID values already printed by loadPIDConfig() in SDStorage.cpp
     
     setupMotors();
     
@@ -306,18 +283,16 @@ void loop() {
         i2cCommandReady = false;
         
         if (i2cCommand == CMD_SET_PID) {
-            DEBUG_SERIAL.println("[I2C1] PID values updated from ESP32");
-            DEBUG_SERIAL.printf("  Angle: Kp=%.2f Ki=%.3f\n", 
-                               currentPIDConfig.angle_kp, currentPIDConfig.angle_ki);
-            DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
-                               currentPIDConfig.rate_kp_roll_pitch, currentPIDConfig.rate_ki_roll_pitch, currentPIDConfig.rate_kd_roll_pitch);
-            DEBUG_SERIAL.printf("  Rate Yaw: Kp=%.3f Ki=%.3f Kd=%.4f\n", 
-                               currentPIDConfig.yaw_rate_kp, currentPIDConfig.yaw_rate_ki, currentPIDConfig.yaw_rate_kd);
+            // PID update already logged in onI2C1Receive handler
         } else if (i2cCommand == CMD_SAVE_PID) {
-            if (savePIDConfig(currentPIDConfig)) {
-                DEBUG_SERIAL.println("[I2C1] PID config saved to SD card");
+            if (isArmed()) {
+                DEBUG_SERIAL.println("\n[SAVE] ✗ REFUSED: Disarm before saving PID to SD");
             } else {
-                DEBUG_SERIAL.println("[I2C1] ERROR: Failed to save PID config");
+                if (savePIDConfig(currentPIDConfig)) {
+                    DEBUG_SERIAL.println("\n[SAVE] ✓ PID config saved to SD card");
+                } else {
+                    DEBUG_SERIAL.println("\n[SAVE] ✗ ERROR: Failed to save PID config");
+                }
             }
         }
     }
@@ -330,6 +305,53 @@ void loop() {
     
     // Update GPS data (non-blocking)
     updateGPS();
+
+    // Advance barometer conversion pipeline (non-blocking)
+    // Keeps barometer.getAltitude()/getPressure()/getTemperature() fresh without stalling controlLoop.
+    barometer.update();
+    
+    // CRITICAL FIX #1: Apply pending PID updates BEFORE control loop (race-safe)
+    if (pidUpdatePending) {
+        noInterrupts();  // Atomic copy from pending buffer
+        
+        // Apply cascaded PID gains with SAFETY CONSTRAINTS
+        extern float angle_loop_kp;
+        extern float angle_loop_ki;
+        angle_loop_kp = constrain(pendingPIDConfig.angle_kp, 0.0f, 10.0f);
+        angle_loop_ki = constrain(pendingPIDConfig.angle_ki, 0.0f, 1.0f);
+        
+        // Rate loop parameters
+        pid_roll_rate.kp = constrain(pendingPIDConfig.rate_kp_roll_pitch, 0.0f, 2.0f);
+        pid_roll_rate.ki = constrain(pendingPIDConfig.rate_ki_roll_pitch, 0.0f, 0.5f);
+        pid_roll_rate.kd = constrain(pendingPIDConfig.rate_kd_roll_pitch, 0.0f, 0.1f);
+        pid_pitch_rate.kp = constrain(pendingPIDConfig.rate_kp_roll_pitch, 0.0f, 2.0f);
+        pid_pitch_rate.ki = constrain(pendingPIDConfig.rate_ki_roll_pitch, 0.0f, 0.5f);
+        pid_pitch_rate.kd = constrain(pendingPIDConfig.rate_kd_roll_pitch, 0.0f, 0.1f);
+        pid_yaw_rate.kp = constrain(pendingPIDConfig.yaw_rate_kp, 0.0f, 2.0f);
+        pid_yaw_rate.ki = constrain(pendingPIDConfig.yaw_rate_ki, 0.0f, 0.5f);
+        pid_yaw_rate.kd = constrain(pendingPIDConfig.yaw_rate_kd, 0.0f, 0.1f);
+        
+        // Write constrained values to currentPIDConfig for SD save
+        currentPIDConfig.angle_kp = angle_loop_kp;
+        currentPIDConfig.angle_ki = angle_loop_ki;
+        currentPIDConfig.rate_kp_roll_pitch = pid_roll_rate.kp;
+        currentPIDConfig.rate_ki_roll_pitch = pid_roll_rate.ki;
+        currentPIDConfig.rate_kd_roll_pitch = pid_roll_rate.kd;
+        currentPIDConfig.yaw_rate_kp = pid_yaw_rate.kp;
+        currentPIDConfig.yaw_rate_ki = pid_yaw_rate.ki;
+        currentPIDConfig.yaw_rate_kd = pid_yaw_rate.kd;
+        
+        pidUpdatePending = false;
+        interrupts();
+        
+        // Print confirmation
+        DEBUG_SERIAL.println("\\n[PID UPDATE] New values from ESP32:");
+        DEBUG_SERIAL.printf("  Angle: Kp=%.2f Ki=%.3f\\n", angle_loop_kp, angle_loop_ki);
+        DEBUG_SERIAL.printf("  Rate R/P: Kp=%.3f Ki=%.3f Kd=%.4f\\n", 
+                           pid_roll_rate.kp, pid_roll_rate.ki, pid_roll_rate.kd);
+        DEBUG_SERIAL.printf("  Rate Yaw: Kp=%.3f Ki=%.3f Kd=%.4f\\n", 
+                           pid_yaw_rate.kp, pid_yaw_rate.ki, pid_yaw_rate.kd);
+    }
     
     // Run control loop at 100Hz (every 10ms = 10000μs)
     if (now_us - lastControlLoop >= controlLoopInterval) {
@@ -343,6 +365,16 @@ void loop() {
         printStatus();
     }
     
-    // Heartbeat disabled - PID values only shown on boot or ESP32 update
+    // TEMP: Motor debug at 10Hz (tilt test)
+    // This replaces the PID heartbeat so the console is readable while diagnosing flips.
+    static unsigned long lastMotorPrint = 0;
+    if (now_ms - lastMotorPrint >= 100) {
+        lastMotorPrint = now_ms;
+        if (isArmed() && isRCValid()) {
+            extern uint16_t motor_fl, motor_fr, motor_rr, motor_rl;
+            DEBUG_SERIAL.printf("[MOT] FL:%u FR:%u RR:%u RL:%u | thr:%.2f\n",
+                               motor_fl, motor_fr, motor_rr, motor_rl, rc_throttle_input);
+        }
+    }
 }
 

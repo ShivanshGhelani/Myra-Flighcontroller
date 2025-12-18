@@ -69,27 +69,117 @@ bool loadPIDConfig(PIDConfig& config) {
 }
 
 bool savePIDConfig(const PIDConfig& config) {
+    DEBUG_SERIAL.println("\n[SD SAVE] Starting save operation...");
+    DEBUG_SERIAL.printf("  File: %s\n", PID_CONFIG_FILE);
+    DEBUG_SERIAL.printf("  Size: %d bytes\n", sizeof(PIDConfig));
+    
     // Remove old file
     if (SD.exists(PID_CONFIG_FILE)) {
-        SD.remove(PID_CONFIG_FILE);
+        DEBUG_SERIAL.println("  Old file exists, removing...");
+        if (!SD.remove(PID_CONFIG_FILE)) {
+            DEBUG_SERIAL.println("  ERROR: Failed to remove old file!");
+            return false;
+        }
     }
     
     File file = SD.open(PID_CONFIG_FILE, FILE_WRITE);
     
     if (!file) {
-        DEBUG_SERIAL.println("[SD] Error creating PID config file");
+        DEBUG_SERIAL.println("  ERROR: Failed to create file!");
         return false;
     }
+    
+    DEBUG_SERIAL.println("  File opened successfully");
+    DEBUG_SERIAL.println("  Writing values:");
+    DEBUG_SERIAL.printf("    Angle Kp=%.2f Ki=%.3f\n", config.angle_kp, config.angle_ki);
+    DEBUG_SERIAL.printf("    Rate R/P Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                       config.rate_kp_roll_pitch, config.rate_ki_roll_pitch, config.rate_kd_roll_pitch);
+    DEBUG_SERIAL.printf("    Yaw Kp=%.3f Ki=%.3f Kd=%.4f\n", 
+                       config.yaw_rate_kp, config.yaw_rate_ki, config.yaw_rate_kd);
     
     // Write binary data
     size_t bytesWritten = file.write((uint8_t*)&config, sizeof(PIDConfig));
+    file.flush();  // Force write to SD card
     file.close();
     
+    DEBUG_SERIAL.printf("  Bytes written: %d (expected %d)\n", bytesWritten, sizeof(PIDConfig));
+    
     if (bytesWritten != sizeof(PIDConfig)) {
-        DEBUG_SERIAL.println("[SD] Error writing PID config");
+        DEBUG_SERIAL.println("  ERROR: Incomplete write!");
         return false;
     }
     
-    DEBUG_SERIAL.println("[SD] PID config saved to SD card");
+    // Verify the file exists and has correct size
+    if (!SD.exists(PID_CONFIG_FILE)) {
+        DEBUG_SERIAL.println("  ERROR: File does not exist after write!");
+        return false;
+    }
+    
+    File verifyFile = SD.open(PID_CONFIG_FILE, FILE_READ);
+    if (verifyFile) {
+        size_t fileSize = verifyFile.size();
+        verifyFile.close();
+        DEBUG_SERIAL.printf("  File size on SD: %d bytes\n", fileSize);
+        if (fileSize != sizeof(PIDConfig)) {
+            DEBUG_SERIAL.println("  ERROR: File size mismatch!");
+            return false;
+        }
+    }
+    
+    DEBUG_SERIAL.println("[SD] ✓ PID config saved successfully");
+    DEBUG_SERIAL.println("  Now reading back to verify...");
+    
+    // Read back and verify
+    readAndDisplaySDCard();
+    
     return true;
+}
+
+void readAndDisplaySDCard() {
+    DEBUG_SERIAL.println("\n[SD READ TEST] Reading from SD card...");
+    DEBUG_SERIAL.printf("  File: %s\n", PID_CONFIG_FILE);
+    
+    if (!SD.exists(PID_CONFIG_FILE)) {
+        DEBUG_SERIAL.println("  ERROR: File does not exist!");
+        return;
+    }
+    
+    File file = SD.open(PID_CONFIG_FILE, FILE_READ);
+    if (!file) {
+        DEBUG_SERIAL.println("  ERROR: Cannot open file!");
+        return;
+    }
+    
+    size_t fileSize = file.size();
+    DEBUG_SERIAL.printf("  File size: %d bytes (expected %d)\n", fileSize, sizeof(PIDConfig));
+    
+    if (fileSize != sizeof(PIDConfig)) {
+        DEBUG_SERIAL.println("  ERROR: File size mismatch!");
+        file.close();
+        return;
+    }
+    
+    PIDConfig readConfig;
+    size_t bytesRead = file.read((uint8_t*)&readConfig, sizeof(PIDConfig));
+    file.close();
+    
+    DEBUG_SERIAL.printf("  Bytes read: %d\n", bytesRead);
+    
+    if (bytesRead != sizeof(PIDConfig)) {
+        DEBUG_SERIAL.println("  ERROR: Incomplete read!");
+        return;
+    }
+    
+    DEBUG_SERIAL.println("  VALUES STORED ON SD CARD:");
+    DEBUG_SERIAL.println("  ========================");
+    DEBUG_SERIAL.printf("  Angle Kp: %.2f\n", readConfig.angle_kp);
+    DEBUG_SERIAL.printf("  Angle Ki: %.3f\n", readConfig.angle_ki);
+    DEBUG_SERIAL.printf("  Rate R/P Kp: %.3f\n", readConfig.rate_kp_roll_pitch);
+    DEBUG_SERIAL.printf("  Rate R/P Ki: %.3f\n", readConfig.rate_ki_roll_pitch);
+    DEBUG_SERIAL.printf("  Rate R/P Kd: %.4f\n", readConfig.rate_kd_roll_pitch);
+    DEBUG_SERIAL.printf("  Yaw Rate Kp: %.3f\n", readConfig.yaw_rate_kp);
+    DEBUG_SERIAL.printf("  Yaw Rate Ki: %.3f\n", readConfig.yaw_rate_ki);
+    DEBUG_SERIAL.printf("  Yaw Rate Kd: %.4f\n", readConfig.yaw_rate_kd);
+    DEBUG_SERIAL.printf("  dt: %.3f\n", readConfig.dt);
+    DEBUG_SERIAL.println("  ========================\n");
 }

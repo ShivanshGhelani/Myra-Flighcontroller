@@ -37,8 +37,8 @@
 #define WEB_SERVER_PORT 80
 
 // WiFi AP Configuration (Access Point mode)
-#define WIFI_AP_SSID     "FlightController"
-#define WIFI_AP_PASSWORD "12345678"  // Minimum 8 characters
+#define WIFI_AP_SSID     "Fusion_PID_Config"
+#define WIFI_AP_PASSWORD "fusion2024"  // Minimum 8 characters
 
 // ============================================================================
 // I2C PROTOCOL - COMMAND BYTES
@@ -83,22 +83,24 @@ struct TelemetryStatus {
 };
 
 // ============================================================================
-// SENSOR DATA STRUCTURE (GPS + Altimeter)
+// SENSOR DATA STRUCTURE (GPS + Altimeter) - 36 bytes
 // ============================================================================
 struct SensorData {
     // GPS data
-    bool gps_valid;       // GPS fix valid
-    float latitude;       // Latitude in degrees
-    float longitude;      // Longitude in degrees
-    float gps_altitude;   // GPS altitude in meters (MSL)
-    uint8_t satellites;   // Number of satellites
+    bool gps_valid;       // GPS fix valid (1 byte)
+    uint8_t padding1[3];  // Padding for alignment (3 bytes)
+    float latitude;       // Latitude in degrees (4 bytes)
+    float longitude;      // Longitude in degrees (4 bytes)
+    float gps_altitude;   // GPS altitude in meters (MSL) (4 bytes)
+    uint8_t satellites;   // Number of satellites (1 byte)
+    uint8_t padding2[3];  // Padding for alignment (3 bytes)
     
     // Barometer data
-    float baro_altitude;  // Barometric altitude in meters (MSL)
-    float altitude_agl;   // Altitude above ground level in meters (fused estimate)
-    float temperature;    // Temperature in °C
-    float pressure;       // Pressure in hPa
-};
+    float baro_altitude;  // Barometric altitude in meters (MSL) (4 bytes)
+    float altitude_agl;   // Altitude above ground level in meters (fused estimate) (4 bytes)
+    float temperature;    // Temperature in °C (4 bytes)
+    float pressure;       // Pressure in hPa (4 bytes)
+};  // Total: 36 bytes
 
 // ============================================================================
 // PID STRUCTURE - Cascaded Control (matches Teensy structure)
@@ -120,12 +122,12 @@ struct PIDParams {
     float dt;  // Delta time in seconds (e.g., 0.01 for 100Hz)
 };
 
-// Default PID values - Cascaded Control
+// Default PID values - Cascaded Control (Updated for 500mm quad with 10" props)
 #define DEFAULT_ANGLE_KP           4.0f
 #define DEFAULT_ANGLE_KI           0.0f
-#define DEFAULT_RATE_KP_ROLL_PITCH 0.10f
+#define DEFAULT_RATE_KP_ROLL_PITCH 0.18f   // Tuned for 10" props
 #define DEFAULT_RATE_KI_ROLL_PITCH 0.02f
-#define DEFAULT_RATE_KD_ROLL_PITCH 0.003f
+#define DEFAULT_RATE_KD_ROLL_PITCH 0.005f  // Tuned for 10" props
 #define DEFAULT_YAW_RATE_KP        0.15f
 #define DEFAULT_YAW_RATE_KI        0.02f
 #define DEFAULT_YAW_RATE_KD        0.0f

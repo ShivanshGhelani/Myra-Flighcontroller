@@ -120,10 +120,11 @@ void updateRCInputs() {
     // Throttle: CH3 (1000-2000) -> (0.0 to 1.0)
     rc_throttle_input = (rc_channels[2] - RC_MIN_PULSE) / 1000.0f;
     
-    // Apply deadband to sticks (2% deadband)
-    if (abs(rc_roll_input) < 0.02f) rc_roll_input = 0.0f;
-    if (abs(rc_pitch_input) < 0.02f) rc_pitch_input = 0.0f;
-    if (abs(rc_yaw_input) < 0.02f) rc_yaw_input = 0.0f;
+    // Apply deadband to sticks (RC_DEADBAND from Config.h, normalized to ±1.0 range)
+    float deadband = RC_DEADBAND / 500.0f;  // Convert µs to normalized (10µs / 500µs = 0.02)
+    if (abs(rc_roll_input) < deadband) rc_roll_input = 0.0f;
+    if (abs(rc_pitch_input) < deadband) rc_pitch_input = 0.0f;
+    if (abs(rc_yaw_input) < deadband) rc_yaw_input = 0.0f;
     
     // Clamp values to safe ranges
     rc_roll_input = constrain(rc_roll_input, -1.0f, 1.0f);
@@ -163,5 +164,5 @@ bool isRTH() {
 bool isRCValid() {
     // Check if iBUS signal received within last 500ms
     unsigned long now = millis();
-    return rc_signal_detected && ((now - rc_last_update_time) < 500);
+    return rc_signal_detected && ((now - rc_last_update_time) < RC_TIMEOUT);
 }

@@ -108,7 +108,7 @@ struct SensorData {
 // ============================================================================
 // NOTE: DMP runs internally @ ~225Hz, we poll FIFO @ control loop rate (100Hz)
 // Raw gyro read via getAGMT() for D-term (direct register access, no FIFO)
-#define MADGWICK_BETA    0.3f       // Madgwick filter beta (not used with DMP)
+// Madgwick software fusion NOT used - DMP hardware fusion active
 
 // ============================================================================
 // BAROMETER CONFIGURATION (MS5611-01BA03)
@@ -176,18 +176,15 @@ struct SensorData {
 #define MOTOR_MIN    1000  // Minimum ESC signal (μs) - motors off
 #define MOTOR_MAX    2000  // Maximum ESC signal (μs) - full throttle
 #define MOTOR_ARM    1000  // Arming signal for ESCs
-#define MOTOR_FREQ   250   // ESC PWM frequency (Hz)
-// DShot Idle Throttle (ESC anti-desync)
-// Prevents motor stalls and desync on BLHeli-S ESCs at zero throttle
-// Applied only when armed - disarmed = true zero
-#define MOTOR_IDLE_THROTTLE 0.05f  // 5% minimum spin when armed
+#define MOTOR_FREQ   400   // ESC PWM frequency (Hz)
+#define MOTOR_IDLE_US 1100 // Idle throttle when flying (>8% throttle) - allows low-throttle corrections
 
 // ============================================================================
 // CASCADED PID CONTROL - Industry Standard Architecture
 // ============================================================================
 // Outer loop: ANGLE error → P/PI → desired RATE (deg/s)
 // Inner loop: RATE error → PID → motor torque (µs)
-//
+
 // This is how Betaflight, PX4, and ArduPilot work.
 // Single-loop angle PID causes flips and instability.
 
@@ -197,7 +194,7 @@ struct SensorData {
 #define ANGLE_KP     4.0f   // Angle → Rate conversion (deg/s per deg)
 #define ANGLE_KI     0.0f   // MUST be 0 for mapping drones (fights wind/GPS/position controller)
                             // P-only angle loop matches ArduPilot/PX4/DJI
-#define MAX_ANGLE    20.0f  // Maximum tilt angle (degrees)
+#define MAX_ANGLE    25.0f  // Maximum tilt angle (degrees) - increased for better maneuverability
 #define MAX_RATE     200.0f // Maximum angular rate (deg/s)
 
 // ============================================================================
@@ -217,9 +214,9 @@ struct SensorData {
 // ============================================================================
 // PID LIMITS
 // ============================================================================
-#define PID_RATE_MAX    150.0f  // Maximum rate correction (μs)
-#define PID_YAW_MAX     100.0f  // Maximum yaw correction (μs)
-#define PID_INTEGRAL_MAX 50.0f  // Maximum integral windup
+#define PID_RATE_MAX    150.0f  // Maximum rate correction (μs) - reduced for 8" props
+#define PID_YAW_MAX     80.0f   // Maximum yaw correction (μs) - reduced for stability
+#define PID_INTEGRAL_MAX 100.0f  // Maximum integral windup (increased for wind rejection)
 
 // ============================================================================
 // CONTROL LOOP TIMING (Truth Source - No Contradictions)
